@@ -1,0 +1,28 @@
+Ironfang licence
+
+Copyright (c) 2025-2026 Anurag Kumar. All rights reserved.
+
+1. Permission is granted, free of charge, to any person to download, use and
+   redistribute unmodified copies of the Ironfang program files published in
+   this repository's releases, including the neural network embedded in them,
+   for any purpose, including engine matches, tournaments and rating lists,
+   provided that this licence and the NOTICE file accompany every copy.
+
+2. You may not sell copies, modify the program files, or decompile,
+   disassemble or otherwise reverse-engineer them, nor extract the embedded
+   neural network, except where applicable law expressly permits it despite
+   this restriction.
+
+3. Third-party components listed in the NOTICE file remain under their own
+   licences, which are reproduced there.
+
+4. Ironfang 1.0 (2025) was published as source code under the MIT License;
+   that licence continues to apply to the copies of 1.0 that were distributed
+   under it. It does not apply to any later version.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
