@@ -58,3 +58,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+4. Code from other engines in earlier versions
+
+Ironfang up to v77 contained code from the engines below. It has since been
+replaced.
+
+- Chess-Coding-Adventure by Sebastian Lague (MIT licence)
+- Stockfish (GPL-3.0)
+- SparkFish by Charles Everett (GPL-3.0)
