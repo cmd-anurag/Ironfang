@@ -1,3 +1,5 @@
+<img src="https://ironfang.pages.dev/favicon.svg" width="96" alt="Ironfang's icon: a steel fang">
+
 # Ironfang
 
 A UCI chess engine in C++: bitboards, an alpha-beta search and an NNUE evaluation.
