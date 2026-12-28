@@ -1,0 +1,15 @@
+{
+  "default": "ifn-05",
+  "release_url": "https://github.com/cmd-anurag/Ironfang/releases/download/nets",
+  "nets": {
+    "ifn-05": {
+      "sha256": "c19560581ad4b892fcef3c7204189669aacf97f965e15afbcacb14d41dd97c43",
+      "l1": 768,
+      "arch": "K32H3 HalfKA (32 mirrored king buckets x 3 regimes) -> 768 pairwise -> 32 layer stacks (8 piece-count x 4 queen) 32 -> 32 -> 1",
+      "data": "15 billion positions from the set T60T70wIsRightFarseerT60T74T75T76 (docs/setup.md, Training), and for one half of the average 5.9 billion more from other parts of the same set. Left out: early plies, checks, captures and surprising results (train/bullet/src/data.rs)",
+      "trainer": "train/bullet, from random weights. The average, weight by weight, of two states of one training: after 300 superbatches of 50 million positions (AdamW, cosine learning rate 1e-3 to 1e-5, weight of the game result 0 to 0.1), and after 118 more (2.5e-4 to 1e-5, 0.1)",
+      "engine": "v79",
+      "notes": "Why an average: docs/findings.md, \"The network\""
+    }
+  }
+}

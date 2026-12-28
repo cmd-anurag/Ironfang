@@ -1,5 +1,22 @@
-Ironfang: third-party notices
+Ironfang: notices
 
+Ironfang, including its neural networks, is Copyright (C) 2025-2026 Anurag
+Kumar and is licensed under the GNU Affero General Public License, version 3
+(see LICENSE). The parts below come from other projects and keep their own
+terms.
+
+Contents
+
+1. Fathom: endgame tablebases, in the engine
+2. Training data of the neural networks
+3. Brotli: in the WebAssembly engine only
+4. Emscripten and musl: in the WebAssembly engine only
+5. Bionic: in the Android programs only
+6. MinGW-w64: in the Windows programs only
+7. bullet and sfbinpack: in the training program only
+8. Code from other engines: in earlier versions only
+
+------------------------------------------------------------------------
 1. Fathom (Syzygy tablebase probing), compiled into the engine from src/syzygy/
 
 Copyright (c) 2013-2018 Ronald de Man
@@ -26,17 +43,20 @@ SOFTWARE.
 
 src/syzygy/stdendian.h is in the public domain.
 
-2. Training data of the embedded neural network
+------------------------------------------------------------------------
+2. Training data of the neural networks
 
-The network was trained by the Ironfang author, from random initialisation, on
+The networks were trained by Anurag Kumar, from random initialisation, on
 positions from public chess training data sets that include Leela Chess Zero
 training data. The sets were put together by the developers of Stockfish and
-also contain positions from games of Stockfish against itself. Leela Chess
-Zero training data is made available under the Open Database License v1.0
+also contain positions from games of Stockfish against itself. The files are at
+https://huggingface.co/datasets/vondele/from_kaggle_2. Leela Chess Zero
+training data is made available under the Open Database License v1.0
 (https://opendatacommons.org/licenses/odbl/1-0/); rights in its individual
 contents are licensed under the Database Contents License v1.0
 (https://opendatacommons.org/licenses/dbcl/1-0/).
 
+------------------------------------------------------------------------
 3. Brotli decoder, compiled into the WebAssembly engine only (not the native
    engine) from src/brotli/ (google/brotli v1.2.0, c/common and c/dec): it
    unpacks the compressed web net
@@ -61,16 +81,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-4. Code from other engines in earlier versions
-
-Ironfang up to v77 contained code from the engines below. It has since been
-replaced.
-
-- Chess-Coding-Adventure by Sebastian Lague (MIT licence)
-- Stockfish (GPL-3.0)
-- SparkFish by Charles Everett (GPL-3.0)
-
-5. Runtime of the WebAssembly engine only (not the native engine): parts of
+------------------------------------------------------------------------
+4. Runtime of the WebAssembly engine only (not the native engine): parts of
    Emscripten, and of the C library musl that comes with it
 
 Copyright (c) 2010-2014 Emscripten authors
@@ -102,7 +114,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-6. Startup code of the Android programs only, from Android's C library Bionic
+------------------------------------------------------------------------
+5. Startup code of the Android programs only, from Android's C library Bionic
 
 Copyright (C) 2008, 2012, 2015 The Android Open Source Project
 All rights reserved.
@@ -130,7 +143,8 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
 OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
 
-7. Runtime of the Windows programs only: MinGW-w64. Its own notice follows
+------------------------------------------------------------------------
+6. Runtime of the Windows programs only: MinGW-w64. Its own notice follows
    unchanged.
 
 MinGW-w64 runtime licensing
@@ -398,3 +412,45 @@ This library is distributed in the hope that it will be useful,
 but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 Lesser General Public License for more details.
+
+------------------------------------------------------------------------
+7. The training program only (train/bullet), not the engine
+
+The program that trains the networks is built on the library bullet by Jamie
+Whiting (https://github.com/jw1912/bullet) and contains code from it. bullet is
+under the MIT licence:
+
+Copyright (c) 2023 Jamie Whiting
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+It reads the training data with the library sfbinpack by Disservin
+(https://github.com/Disservin/binpack-rust), which is under the GNU General
+Public License, version 3 (https://www.gnu.org/licenses/gpl-3.0.html).
+
+------------------------------------------------------------------------
+8. Code from other engines: in earlier versions only
+
+Some versions up to v77 contained code from the engines below. It has since been
+replaced, and the programs that contained it are no longer offered for download.
+Whoever downloaded one of these programs can get its source code from the author.
+
+- Chess-Coding-Adventure by Sebastian Lague (MIT licence)
+- Stockfish (GPL-3.0)
+- SparkFish by Charles Everett (GPL-3.0)

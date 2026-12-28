@@ -1,0 +1,3 @@
+src/syzygy/**
+src/brotli/**
+src/precomputedmagics.cpp

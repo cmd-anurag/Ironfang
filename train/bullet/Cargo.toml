@@ -1,0 +1,20 @@
+[package]
+name = "ironfang-train"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "bullet trainer, exporter and parity test for Ironfang's K32H3 NNUE"
+
+# bullet lives in the gitignored .dev/bullet checkout (commit 5d70177, see docs/setup.md).
+# Libraries that the trainer uses and that are not part of the engine: bullet by Jamie Whiting (MIT) and
+# sfbinpack by Disservin (GPL-3.0). Both licences allow the combination with the AGPL-3.0 of this program.
+[dependencies]
+bullet_lib = { path = "../../.dev/bullet/crates/bullet_lib", features = ["cuda"] }
+bullet-compiler = { path = "../../.dev/bullet/crates/compiler" }
+bullet-gpu = { path = "../../.dev/bullet/crates/gpu", features = ["cuda"] }
+bullet-trainer = { path = "../../.dev/bullet/crates/trainer", features = ["cuda"] }
+sfbinpack = "0.6.4"
+rand = "0.9"
+
+[profile.release]
+debug = false

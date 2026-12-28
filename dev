@@ -1,0 +1,1149 @@
+#!/usr/bin/env python3
+"""Ironfang development tool. Output is deliberately terse (one line per result). Guides: docs/setup.md (a new
+machine), docs/workflow.md (what to do when), docs/tooling.md (every tool).
+
+  ./dev setup                     what each kind of work needs, and whether it is installed here
+  ./dev setup games               fetch and build the match runner (fastchess) and the opening books into .dev/
+  ./dev build <ref>               build a commit (or "wt" = working tree) -> prints binary path
+  ./dev bench [<ref>]             bench signature of a ref (default wt)
+  ./dev sprt <base> <dev> [opts]  SPRT dev vs base with fastchess, append result to docs/tests.tsv
+                                  (--threads N: N-thread engines, concurrency = usable threads / N)
+  ./dev match <base> <dev> [opts] fixed-length match (--games N, no SPRT stop; --nodes N: fixed nodes per move),
+                                  also appended to docs/tests.tsv
+  ./dev nps <base> <dev>          interleaved bench pairs pinned to one CPU (idle machine): nps ratio, bench check
+  ./dev wasm [--browser B]        WebAssembly build of the working tree (build/wasm, emsdk in .dev/emsdk): bench of
+                                  both engines (SIMD128, relaxed SIMD) under node vs native wt, pinned to one CPU;
+                                  --browser chrome|firefox runs the worker headless (tools/wasm/browser_test.mjs)
+  ./dev release <vN>              bump version, build+test every target (Linux, Windows, Android), commit, tag, push, GitHub
+                                  release on this commit, copy to IRONFANG_DEPLOY_DIR if that is set
+  ./dev release <vN> --add-assets attach the targets an existing release lacks, built from HEAD (same version and
+                                  bench), and rewrite its notes
+
+Refs are anything git understands (main, HEAD~1, a sha) or "wt" for the
+uncommitted working tree. <ref>@<target> builds for a release target (TARGETS, e.g. wt@x86-64-sse41-popcnt) or
+any -march value (wt@x86-64: the scalar build) instead of -march=native; a target this CPU cannot run (such as
+an AVX-512 one) runs under Intel SDE (.dev/sde) for PGO, ctest and bench, an ARM one (wt@armv8,
+wt@android-armv8) under qemu-aarch64. Builds use clang + PGO (bench as the training run) when clang and
+llvm-profdata are installed, else GCC (Linux on ARM always: its cross compiler, no PGO; Android always the
+NDK's clang + PGO, .dev/android-ndk); they are cached in .dev/bin/<sha>-<flavour>
+(wt: build/<flavour>), so an A/B test never compares builds of different compilers. For sprt and match
+a ref may be written <ref>:<file.nnue> to run that build with EvalFile=<file>
+(candidate nets before they become the default). The build is compiled for the
+net's L1 width, read from its file size (cached as .dev/bin/<sha>-l1-<N>-<flavour>).
+"""
+
+import argparse
+import csv
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DEV = ROOT / ".dev"
+FASTCHESS = DEV / "fastchess" / "fastchess"
+BOOK = DEV / "books" / "UHO_Lichess_4852_v1.epd"
+LEDGER = ROOT / "docs" / "tests.tsv"
+THREADS = os.cpu_count() or 4
+
+# Time controls: (tc string, hash MiB). STC screens every functional patch; LTC confirms search changes.
+TCS = {"stc": ("8+0.08", 16), "ltc": ("40+0.4", 64), "vstc": ("4+0.04", 8)}
+TC_HELP = ("stc | ltc | vstc | <base>+<inc> in seconds (e.g. 60+1) | <moves>/<base>[+<inc>] repeating "
+           "(e.g. 40/8: 40 moves in 8 s, engines get movestogo); hash 16/64/128 MiB for base <= 10 / <= 40 / more")
+
+
+def tc_spec(name):
+    """(tc string, hash MiB) of a named time control or a custom '[<moves>/]<base>+<inc>' (seconds)."""
+    if name in TCS:
+        return TCS[name]
+    m = re.fullmatch(r"(?:\d+/)?(\d+(?:\.\d+)?)(?:\+(\d+(?:\.\d+)?))?", name)
+    if not m or ("/" not in name and m[2] is None):
+        die(f"unknown tc {name}: {TC_HELP}")
+    base = float(m[1])
+    return name, 16 if base <= 10 else 64 if base <= 40 else 128
+
+
+# The repository on GitHub, with the source, the releases and the networks (its release "nets").
+REPO = "cmd-anurag/Ironfang"
+# Where a release puts the new version for a bot, as ironfang-vN and a link named ironfang; None: nowhere.
+DEPLOY_DIR = Path(os.environ["IRONFANG_DEPLOY_DIR"]).expanduser() if os.environ.get("IRONFANG_DEPLOY_DIR") else None
+# Release targets, the x86-64 ones shipped for Linux and Windows, the ARM ones for Linux or Android, named as
+# chess engines name their builds: name -> (-march, extra CMake args, what the CPU needs (the
+# notes' table), the emulated chip that runs it). vnni512 and avx512 are x86-64-v4 (AVX-512 network code)
+# with and without AVX512-VNNI; avxvnni, bmi2 and avx2 share the AVX2 network code: avxvnni adds vpdpbusd,
+# avx2 leaves out pext (include/magic.h); sse41-popcnt is x86-64-v2 (SSE4.1 network code; every CPU with
+# SSE4.1 and POPCNT also has the rest of x86-64-v2). armv8 is every 64-bit ARM (NEON network code), and
+# armv8-dotprod adds sdot; the android- ones are the same two for Android 10 and later.
+TARGETS = {
+    "x86-64-vnni512": ("x86-64-v4", ["-DIRONFANG_CPU_FLAGS=-mavx512vnni"], "AVX-512 with VNNI", "clx"),
+    "x86-64-avx512": ("x86-64-v4", [], "AVX-512", "skx"),
+    "x86-64-avxvnni": ("x86-64-v3", ["-DIRONFANG_CPU_FLAGS=-mavxvnni"], "AVX-VNNI", "adl"),
+    "x86-64-bmi2": ("x86-64-v3", [], "AVX2 and BMI2: most PCs from the last ten years", None),
+    "x86-64-avx2": ("x86-64-v3", ["-DIRONFANG_PEXT=OFF"], "AVX2, for AMD Zen 1 / Zen 2, where BMI2's `pext` is slow",
+                    None),
+    "x86-64-sse41-popcnt": ("x86-64-v2", [], "older CPUs without AVX2", None),
+    "armv8-dotprod": ("armv8.2-a+dotprod", [], "64-bit ARM with the dot product instructions (`asimddp`)", "cortex-a76"),
+    "armv8": ("armv8-a", [], "any 64-bit ARM", "cortex-a53"),
+    "android-armv8-dotprod": ("armv8.2-a+dotprod", [], "Android 10 or later, 64-bit ARM with the dot product "
+                              "instructions (`asimddp`)", "cortex-a76"),
+    "android-armv8": ("armv8-a", [], "Android 10 or later, any 64-bit ARM", "cortex-a53"),
+}
+
+
+def is_arm(target):
+    """Whether target is one of the ARM release targets: for Linux cross-compiled with GCC, for Android with
+    the NDK. There is no Windows build of them."""
+    return target in TARGETS and "armv8" in target
+
+
+def is_android(target):
+    return target in TARGETS and target.startswith("android-")
+
+
+# Build flavour of every ./dev build and release: clang + full LTO + PGO with bench as the training
+# run, the fastest combination (docs/findings.md "Speed"), when the tools
+# are installed, else the plain CMake build (GCC).
+CLANG_PGO = all(shutil.which(t) for t in ("clang", "clang++", "llvm-profdata"))
+FLAVOUR = "clang-pgo" if CLANG_PGO else "gcc"
+# Windows release binary: cross-compiled with llvm-mingw (unpacked in .dev/llvm-mingw; clang, full LTO,
+# static), PGO trained by running bench under Wine, which also runs ctest and the bench check.
+LLVM_MINGW = DEV / "llvm-mingw"
+WINE = shutil.which("wine")
+# Android release binaries: Google's NDK (unpacked in .dev/android-ndk; clang, full LTO, PGO).
+ANDROID_NDK = DEV / "android-ndk"
+
+
+# Intel SDE (unpacked from Intel's Linux package into .dev/sde) runs the targets this CPU lacks, emulating
+# the oldest chip with the target's instructions, which also faults on any newer instruction. SDE does not
+# run under Wine: such a Windows build is not run here, its
+# PGO profile is the Linux build's (same clang version, same source).
+SDE = DEV / "sde" / "sde64"
+SDE_CHIPS = {"adl": {"avx_vnni"}, "skx": {"avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl"}}
+SDE_CHIPS["clx"] = SDE_CHIPS["skx"] | {"avx512_vnni"}
+# The ARM targets run under QEMU's user mode, in the same way: cortex-a53 has no instruction beyond ARMv8.0.
+QEMU_ARM = shutil.which("qemu-aarch64")
+
+
+def cpu_flags():
+    for line in Path("/proc/cpuinfo").read_text().splitlines():
+        if line.startswith("flags"):
+            return set(line.split(":", 1)[1].split())
+    return set()
+
+
+CPU_FLAGS = cpu_flags()
+
+
+def emulated(target):
+    """The emulated chip (SDE's, QEMU's for ARM) that runs target's builds when this CPU cannot (else None)."""
+    chip = TARGETS[target][3] if target in TARGETS else None
+    if is_arm(target):
+        return chip
+    return chip if chip and not SDE_CHIPS[chip] <= CPU_FLAGS else None
+
+
+def runs_here(binary, target=None):
+    """Whether this machine can run the binary: a Windows build of an emulated target cannot."""
+    return not (str(binary).endswith(".exe") and emulated(target))
+
+
+def emulator_cmd(target):
+    """Command prefix that runs a Linux build of target: SDE if this CPU lacks the target's instructions, QEMU
+    for ARM."""
+    chip = emulated(target)
+    if not chip:
+        return []
+    if is_arm(target):
+        if not QEMU_ARM:
+            die(f"{target} needs qemu-aarch64 (docs/setup.md, Releases)")
+        # -L: the ARM system libraries of the cross compiler; an Android build's twin contains its own.
+        return [QEMU_ARM, "-cpu", chip, *([] if is_android(target) else ["-L", "/usr/aarch64-linux-gnu"])]
+    if not SDE.exists():
+        die(f"{target} needs Intel SDE on this CPU: unpack Intel's Linux package into {SDE.parent}")
+    return [str(SDE), f"-{chip}", "--"]
+
+
+def emulator_twin(out):
+    """Folder of the statically linked twin of the Android build in out: the same code and profile, but it needs
+    no Android loader, so QEMU can run it. The program in out itself runs only on Android."""
+    return out / "emulator"
+
+
+def exe_cmd(binary, target=None):
+    """Command line that runs a binary (of release target `target`, if given): Windows builds go through Wine,
+    targets this CPU lacks through SDE or QEMU, Android builds as their static twin."""
+    if str(binary).endswith(".exe"):
+        if not runs_here(binary, target):
+            die(f"{binary} cannot run here: SDE does not run under Wine")
+        return [WINE, str(binary)]
+    if is_android(target):
+        binary = emulator_twin(Path(binary).parent) / Path(binary).name
+    return emulator_cmd(target) + [str(binary)]
+# Normalized-Elo SPRT bounds.
+BOUNDS = {"gain": (0.0, 5.0), "nonreg": (-5.0, 0.0)}
+
+
+def sh(cmd, **kw):
+    return subprocess.run(cmd, check=True, text=True, capture_output=True, **kw).stdout.strip()
+
+
+def die(msg):
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+# ---------------------------------------------------------------------------- build
+def split_target(ref):
+    """'<ref>@<target>' -> (ref, target): a TARGETS name or a -march value; plain refs -> (ref, None).
+    Git's '@{...}' reflog forms are left alone."""
+    m = re.fullmatch(r"(.+)@([\w.-]+)", ref)
+    return (m[1], m[2]) if m else (ref, None)
+
+
+def target_args(target):
+    """CMake arguments of a release target or -march value."""
+    march, extra = TARGETS[target][:2] if target in TARGETS else (target, [])
+    return [f"-DIRONFANG_MARCH={march}", *extra]
+
+
+def resolve(ref):
+    if ref == "wt":
+        return "wt"
+    try:
+        return sh(["git", "-C", str(ROOT), "rev-parse", "--short=10", ref + "^{commit}"])
+    except subprocess.CalledProcessError:
+        die(f"unknown ref {ref}")
+
+
+def cmake_build(src, out, args, log, target="ironfang", net=None, windows=False, cpu=None, profile=None):
+    """Configure and build out from src. With CLANG_PGO: an instrumented build, `bench` as the
+    training run (with EvalFile=net if given), then the optimised build. target None builds all.
+    windows: cross-compile with llvm-mingw (cmake/mingw-w64.cmake), the training run under Wine.
+    cpu: the release target, whose training run goes through SDE if this CPU lacks it; an ARM one is
+    cross-compiled with GCC (cmake/aarch64-linux.cmake), without PGO, or for Android with the NDK
+    (cmake_build_android). profile: an existing .profdata to
+    build with instead of training (a Windows build that cannot run here)."""
+    configure = ["cmake", "-S", str(src), "-B", str(out), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *args]
+    build_cmd = ["cmake", "--build", str(out)] + (["--target", target] if target else [])
+    # With a profile, everything is compiled again: files left from an earlier build carry another profile, and the
+    # linker refuses to mix the two.
+    rebuild_cmd = [*build_cmd, "--clean-first"]
+    run = lambda cmd, **kw: subprocess.run(cmd, check=True, stdout=log, stderr=log, **kw)
+    if is_android(cpu):
+        cmake_build_android(src, out, args, run, target, net, cpu)
+        return
+    if windows:
+        configure += ["--toolchain", str(src / "cmake" / "mingw-w64.cmake"), f"-DLLVM_MINGW={LLVM_MINGW}"]
+    elif is_arm(cpu) or not CLANG_PGO:
+        if is_arm(cpu):
+            configure += ["--toolchain", str(src / "cmake" / "aarch64-linux.cmake")]
+        run(configure)
+        run(build_cmd)
+        return
+    if windows and emulated(cpu):
+        use = ([f"-fprofile-instr-use={profile} -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"]
+               if profile else [""])[0]
+        run(configure + [f"-DCMAKE_C_FLAGS={use}", f"-DCMAKE_CXX_FLAGS={use}", "-DCMAKE_EXE_LINKER_FLAGS="])
+        run(rebuild_cmd)
+        return
+    # The PGO flags go in through CMAKE_<LANG>_FLAGS, because CMakeLists.txt sets only the _RELEASE ones.
+    if not windows:
+        configure += ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
+    prof = out / "pgo"
+    shutil.rmtree(prof, ignore_errors=True)
+    prof.mkdir(parents=True)
+    # Windows: a relative profile name, written in the training run's working directory (prof),
+    # so no Unix path has to pass through Wine's drive mapping.
+    gen = "-fprofile-instr-generate" if windows else f"-fprofile-instr-generate={prof}/%m.profraw"
+    run(configure + [f"-DCMAKE_C_FLAGS={gen}", f"-DCMAKE_CXX_FLAGS={gen}", "-DCMAKE_EXE_LINKER_FLAGS=-fprofile-instr-generate"])
+    run(["cmake", "--build", str(out), "--target", "ironfang"])
+    training = (f"setoption name EvalFile value {net}\n" if net else "") + "bench\nquit\n"
+    exe = out / ("ironfang.exe" if windows else "ironfang")
+    if windows:
+        run(exe_cmd(exe), input=training.encode(), cwd=prof, env={**os.environ, "LLVM_PROFILE_FILE": "%m.profraw"})
+    else:
+        run(exe_cmd(exe, cpu), input=training.encode())
+    raw = [str(p) for p in prof.glob("*.profraw")]
+    if not raw:
+        raise subprocess.CalledProcessError(1, "PGO training run wrote no profile")
+    profdata = str(LLVM_MINGW / "bin" / "llvm-profdata") if windows else "llvm-profdata"
+    run([profdata, "merge", "-o", str(prof / "ironfang.profdata"), *raw])
+    # Unprofiled / out-of-date: the test programs' main() is not the profiled one.
+    use = f"-fprofile-instr-use={prof}/ironfang.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+    run(configure + [f"-DCMAKE_C_FLAGS={use}", f"-DCMAKE_CXX_FLAGS={use}", "-DCMAKE_EXE_LINKER_FLAGS="])
+    run(rebuild_cmd)
+
+
+def cmake_build_android(src, out, args, run, target, net, cpu):
+    """The Android part of cmake_build: an instrumented static build, bench under QEMU as the training run, then
+    the build for Android in out and its static twin (emulator_twin), both with that profile."""
+    if not ANDROID_NDK.is_dir():
+        die(f"{cpu} needs the Android NDK in {ANDROID_NDK} (docs/setup.md, Releases)")
+    twin, prof = emulator_twin(out), out / "pgo"
+
+    def step(folder, flags, link, what):
+        # CMAKE_<LANG>_FLAGS replaces the NDK's usual flags: these two guard against buffer overflows.
+        flags = f"-fstack-protector-strong -D_FORTIFY_SOURCE=2 {flags}"
+        run(["cmake", "-S", str(src), "-B", str(folder), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *args,
+             "--toolchain", str(src / "cmake" / "android.cmake"), f"-DANDROID_NDK={ANDROID_NDK}",
+             f"-DCMAKE_C_FLAGS={flags}", f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_EXE_LINKER_FLAGS={link}"])
+        run(["cmake", "--build", str(folder), "--clean-first"] + (["--target", what] if what else []))
+
+    shutil.rmtree(prof, ignore_errors=True)
+    prof.mkdir(parents=True)
+    step(twin, f"-fprofile-instr-generate={prof}/%m.profraw", "-static -fprofile-instr-generate", "ironfang")
+    training = (f"setoption name EvalFile value {net}\n" if net else "") + "bench\nquit\n"
+    run(exe_cmd(out / "ironfang", cpu), input=training.encode())
+    raw = [str(p) for p in prof.glob("*.profraw")]
+    if not raw:
+        raise subprocess.CalledProcessError(1, "PGO training run wrote no profile")
+    profdata = next(ANDROID_NDK.glob("toolchains/llvm/prebuilt/*/bin/llvm-profdata"))
+    run([str(profdata), "merge", "-o", str(prof / "ironfang.profdata"), *raw])
+    use = f"-fprofile-instr-use={prof}/ironfang.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+    step(out, use, "", target)
+    step(twin, use, "-static", target)
+
+
+def default_l1():
+    nets = json.loads((ROOT / "nets" / "nets.json").read_text())
+    return nets["nets"][nets["default"]]["l1"]
+
+
+def build(ref, l1=None, net=None):
+    """Build a ref. l1 (from a net file) compiles for that feature-transformer width;
+    net trains the PGO profile if the build has no embedded net (another width) or the net is IFN8
+    (int8 rows: other kernels than the embedded int16 net's, so its own profile and cache key).
+    <ref>@<target>: built for that target (split_target), with its own cache key."""
+    ref, target = split_target(ref)
+    sha = resolve(ref)
+    int8 = net_int8(net)
+    flavour = "ndk-pgo" if is_android(target) else "gcc" if is_arm(target) else FLAVOUR
+    suffix = (f"-l1-{l1}" if l1 else "") + ("-int8" if int8 else "") + (f"-{target}" if target else "")
+    if sha == "wt":
+        # One top-level build/: the plain GCC build itself, every other build in a subfolder.
+        kind = (flavour if flavour != "gcc" else "") + suffix
+        src, out = ROOT, ROOT / "build" / kind.lstrip("-") if kind else ROOT / "build"
+    else:
+        out = DEV / "bin" / f"{sha}{suffix}-{flavour}"
+        # Cached only once complete: a PGO build passes through an instrumented binary of the same name.
+        if (out / "build-complete").exists():
+            return out / "ironfang"
+        shutil.rmtree(out, ignore_errors=True)
+        src = DEV / "src" / sha
+        if not src.exists():
+            src.mkdir(parents=True)
+            archive = subprocess.Popen(["git", "-C", str(ROOT), "archive", sha], stdout=subprocess.PIPE)
+            subprocess.run(["tar", "-x", "-C", str(src)], stdin=archive.stdout, check=True)
+            archive.wait()
+        # Nets are not tracked in git: reuse local copies instead of downloading.
+        if (src / "nets").is_dir():
+            for net in (ROOT / "nets").glob("*.nnue"):
+                dst = src / "nets" / net.name
+                if not dst.exists():
+                    os.link(net, dst)
+    log = (DEV / "build.log").open("w")
+    try:
+        cmake_build(src, out, ([f"-DIRONFANG_L1={l1}"] if l1 else []) + (target_args(target) if target else []),
+                    log, net=net if (l1 and l1 != default_l1()) or int8 else None, cpu=target)
+    except subprocess.CalledProcessError:
+        die(f"build of {ref} failed, see {DEV / 'build.log'}")
+    if sha != "wt" and src != ROOT:
+        shutil.rmtree(src, ignore_errors=True)
+        (out / "build-complete").write_text(flavour + "\n")
+    return out / "ironfang"
+
+
+def bench(binary, net=None, target=None):
+    if net:
+        out = sh(exe_cmd(binary, target), input=f"setoption name EvalFile value {net}\nbench\nquit\n")
+        # A build that cannot load the net keeps its embedded one: never let that pass silently.
+        if f"NNUE loaded successfully from {net}" not in out:
+            die(f"{binary} could not load {net} (L1 {net_l1(net)})")
+    else:
+        out = sh(exe_cmd(binary, target) + ["bench"])
+    m = re.search(r"Bench: (\d+) nodes (\d+) nps", out)
+    if not m:
+        die(f"no bench output from {binary}")
+    return int(m.group(1)), int(m.group(2))
+
+
+# ---------------------------------------------------------------------------- matches
+def need_tools():
+    for p in [FASTCHESS, BOOK]:
+        if not p.exists():
+            die(f"missing {p}: run ./dev setup games (docs/setup.md)")
+
+
+def run_fastchess(args, log_path, label):
+    """Run fastchess, print a one-line status every 10 minutes, return parsed final stats."""
+    with open(log_path, "w") as log:
+        proc = subprocess.Popen([str(FASTCHESS)] + args, stdout=log, stderr=subprocess.STDOUT, cwd=DEV)
+        last = time.time()
+        while proc.poll() is None:
+            time.sleep(5)
+            if time.time() - last >= 600:
+                last = time.time()
+                s = parse_fastchess(log_path)
+                if s:
+                    print(f"[{label}] {fmt(s)}", flush=True)
+    stats = parse_fastchess(log_path)
+    if not stats:
+        die(f"fastchess produced no results, see {log_path}")
+    return stats
+
+
+def parse_fastchess(path):
+    text = Path(path).read_text(errors="replace")
+    s = {}
+    for line in text.splitlines():
+        if m := re.search(r"Elo: (-?[\d.]+|inf|-inf) \+/- ([\d.]+|nan|inf), nElo: (-?[\d.]+|inf|-inf) \+/- ([\d.]+|nan|inf)", line):
+            s.update(elo=m[1], elo_err=m[2], nelo=m[3], nelo_err=m[4])
+        elif m := re.search(r"LLR: (-?[\d.]+) (?:\(-?[\d.]+%\) )?\((-?[\d.]+), (-?[\d.]+)\)", line):
+            s.update(llr=m[1], llr_lo=m[2], llr_hi=m[3])
+        elif m := re.search(r"Games: (\d+), Wins: (\d+), Losses: (\d+), Draws: (\d+)", line):
+            s.update(games=int(m[1]), w=int(m[2]), l=int(m[3]), d=int(m[4]))
+        elif m := re.search(r"Ptnml\(0-2\): \[?([\d, ]+)\]?", line):
+            s.update(ptnml=m[1].replace(" ", ""))
+    if "H1 was accepted" in text or "H1 accepted" in text:
+        s["result"] = "PASS"
+    elif "H0 was accepted" in text or "H0 accepted" in text:
+        s["result"] = "FAIL"
+    illegal = len(re.findall(r"illegal move|disconnect|loses on time|timeout", text, re.I))
+    if illegal:
+        s["problems"] = illegal
+    return s if "games" in s else None
+
+
+def fmt(s):
+    parts = [f"{s['games']}g +{s['w']}-{s['l']}={s['d']}"]
+    if "elo" in s:
+        parts.append(f"Elo {s['elo']}±{s['elo_err']} (nElo {s['nelo']}±{s['nelo_err']})")
+    if "llr" in s:
+        parts.append(f"LLR {s['llr']} [{s['llr_lo']},{s['llr_hi']}]")
+    if "ptnml" in s:
+        parts.append(f"ptnml {s['ptnml']}")
+    if s.get("problems"):
+        parts.append(f"!! {s['problems']} time-loss/illegal/disconnect events")
+    return "  ".join(parts)
+
+
+def split_net(spec):
+    """'<ref>:<file.nnue>' -> (ref, absolute net path); plain refs -> (ref, None)."""
+    ref, sep, net = spec.rpartition(":")
+    if not sep or not net.endswith(".nnue"):
+        return spec, None
+    path = Path(net).resolve()
+    if not path.is_file():
+        die(f"no such net {net}")
+    return ref, path
+
+
+def net_int8(net):
+    """True for an IFN8 net (int8 FT rows, tools/nets/int8_net.py)."""
+    return net is not None and net.open("rb").read(4) == b"IFN8"
+
+
+def net_l1(net):
+    """Feature-transformer width of a K32H3 net from its size or IFN8 header (see NNUE::loadBuffer), None without a net."""
+    if net is None:
+        return None
+    if net_int8(net):
+        return int.from_bytes(net.open("rb").read(12)[8:12], "little")
+    size = net.stat().st_size
+    l1, rest = divmod(size - 77952, 136194)
+    if rest or l1 <= 0:
+        die(f"{net} ({size} bytes) is not a K32H3 net")
+    return l1
+
+
+def net_option(net):
+    return [f"option.EvalFile={net}"] if net else []
+
+
+def engine_args(name, binary, hash_mb, extra=(), threads=1):
+    return ["-engine", f"name={name}", f"cmd={binary}", f"option.Hash={hash_mb}", f"option.Threads={threads}", *extra]
+
+
+def game_slots(a):
+    """Concurrency for a.threads engine threads per game: concurrency x threads stays within THREADS - 2
+    (only the side to move thinks, no pondering). An explicit --concurrency above that is refused."""
+    usable = max(1, THREADS - 2)
+    if a.concurrency is None:
+        return max(1, usable // a.threads)
+    if a.concurrency * a.threads > usable:
+        die(f"--concurrency {a.concurrency} x --threads {a.threads} exceeds {usable} usable threads")
+    return a.concurrency
+
+
+def common_args(tc, concurrency, rounds, pgn, limit=None):
+    """fastchess arguments shared by both engines; limit ('nodes=N' or 'plies=N') replaces the clock."""
+    return ["-each", limit or f"tc={tc}", "proto=uci",
+            "-openings", f"file={BOOK}", "format=epd", "order=random",
+            "-repeat", "-recover", "-concurrency", str(concurrency), "-rounds", str(rounds),
+            "-pgnout", f"file={pgn}"]
+
+
+def cmd_sprt(a):
+    """SPRT (a.games None) or a fixed-length match of a.games games (game pairs, colours swapped)."""
+    need_tools()
+    tc, hash_mb = tc_spec(a.tc)
+    nodes = getattr(a, "nodes", 0)
+    if nodes:
+        # Fixed nodes per move (no clock): breakage checks only, never strength (docs/findings.md).
+        tc, hash_mb = f"{nodes} nodes", 16 if nodes <= 200_000 else 64
+    # Multi-thread games: the hash grows with the threads (they fill it about that much faster).
+    hash_mb *= a.threads
+    concurrency = game_slots(a)
+    tc_tag = tc if a.threads == 1 else f"{tc} t{a.threads}"
+    fixed = getattr(a, "games", None)
+    if fixed:
+        elo0 = elo1 = None
+    else:
+        elo0, elo1 = (float(x) for x in a.bounds.split(",")) if "," in a.bounds else BOUNDS[a.bounds]
+    (base_ref, base_net), (dev_ref, dev_net) = split_net(a.base), split_net(a.dev)
+    # Refs are resolved now: a branch may move while the test runs (the ledger records what was tested).
+    tag = lambda ref, net: f"{ref}@{resolve(ref)}" + (f":{net.name}" if net else "")
+    base_tag, dev_tag = tag(base_ref, base_net), tag(dev_ref, dev_net)
+    base_bin, dev_bin = build(base_ref, net_l1(base_net), net=base_net), build(dev_ref, net_l1(dev_net), net=dev_net)
+    base_bench, dev_bench = bench(base_bin, base_net)[0], bench(dev_bin, dev_net)[0]
+    if base_net or dev_net:
+        base_bench = f"{base_bench}+{base_net.name}" if base_net else base_bench
+        dev_bench = f"{dev_bench}+{dev_net.name}" if dev_net else dev_bench
+    elif base_bench == dev_bench and not a.force:
+        die(f"bench identical ({dev_bench}): non-functional change, no SPRT needed (use --force to run anyway)")
+    run_id = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    runs = DEV / "runs"
+    runs.mkdir(exist_ok=True)
+    log, pgn = runs / f"{run_id}.log", runs / f"{run_id}.pgn"
+    what = f"match {fixed} games" if fixed else f"sprt nElo[{elo0},{elo1}]"
+    print(f"{what} {run_id}: {a.dev} (bench {dev_bench}) vs {a.base} (bench {base_bench}) "
+          f"tc={tc} threads={a.threads} hash={hash_mb} concurrency={concurrency} log={log}", flush=True)
+    args = (engine_args("dev", dev_bin, hash_mb, net_option(dev_net), a.threads)
+            + engine_args("base", base_bin, hash_mb, net_option(base_net), a.threads)
+            + common_args(tc, concurrency, (fixed + 1) // 2 if fixed else 100000, pgn,
+                          f"nodes={nodes}" if nodes else None)
+            + ([] if fixed else ["-sprt", f"elo0={elo0}", f"elo1={elo1}", "alpha=0.05", "beta=0.1", "model=normalized"]))
+    s = run_fastchess(args, log, run_id)
+    if fixed:
+        result = "MATCH" if s["games"] >= 2 * ((fixed + 1) // 2) else "STOPPED"
+    else:
+        result = s.get("result", "STOPPED")
+    print(f"{result}  {fmt(s)}")
+    new = not LEDGER.exists()
+    with LEDGER.open("a", newline="") as f:
+        w = csv.writer(f, delimiter="\t", lineterminator="\n")
+        if new:
+            w.writerow(["id", "date", "base", "dev", "bench_dev", "tc", "bounds", "games", "W-L-D",
+                        "elo", "llr", "result", "note"])
+        w.writerow([run_id, dt.date.today().isoformat(), base_tag, dev_tag,
+                    dev_bench, tc_tag, "-" if fixed else f"[{elo0},{elo1}]", s["games"], f"{s['w']}-{s['l']}-{s['d']}",
+                    f"{s.get('elo', '?')}±{s.get('elo_err', '?')}", s.get("llr", ""), result, a.note or ""])
+
+
+# ---------------------------------------------------------------------------- nps
+def pinned_bench(binary, cpu, net=None):
+    """One bench pinned to a CPU (with EvalFile=net if given): (nodes, nps, peak MB of anonymous memory in huge pages)."""
+    proc = subprocess.Popen(["taskset", "-c", str(cpu), str(binary)], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    proc.stdin.write((f"setoption name EvalFile value {net}\n" if net else "") + "bench\nquit\n")
+    proc.stdin.close()
+    huge_kb = 0
+    while proc.poll() is None:
+        try:
+            for line in Path(f"/proc/{proc.pid}/smaps_rollup").read_text().splitlines():
+                if line.startswith("AnonHugePages:"):
+                    huge_kb = max(huge_kb, int(line.split()[1]))
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.5)
+    m = re.search(r"Bench: (\d+) nodes (\d+) nps", proc.stdout.read())
+    if not m:
+        die(f"no bench output from {binary}")
+    return int(m.group(1)), int(m.group(2)), huge_kb // 1024
+
+
+def cmd_nps(a):
+    import statistics
+    # Exact process names (pgrep -f would also match shells whose command line mentions them).
+    checks = {"fastchess": ["-x", "fastchess"], "ironfang-train": ["-x", "ironfang-train"],
+              "lichess-bot": ["-f", r"^\S*python\S* \S*lichess-bot\.py"]}
+    busy = [n for n, args in checks.items() if subprocess.run(
+        ["pgrep", *args], stdout=subprocess.DEVNULL).returncode == 0]
+    if busy and not a.force:
+        die(f"machine not idle ({', '.join(busy)} running); nps runs need an idle machine (--force to override)")
+    specs = {"base": split_net(a.base), "dev": split_net(a.dev)}
+    bins = {side: build(ref, net_l1(net), net=net) for side, (ref, net) in specs.items()}
+    ratios, nps = [], {"base": [], "dev": []}
+    nodes = {}
+    for i in range(a.pairs):
+        order = ("base", "dev") if i % 2 == 0 else ("dev", "base")
+        got = {}
+        for side in order:
+            n, v, huge = pinned_bench(bins[side], a.cpu, specs[side][1])
+            got[side] = v
+            nps[side].append(v)
+            nodes.setdefault(side, n)
+            if n != nodes[side]:
+                die(f"{side} bench changed between runs: {nodes[side]} vs {n}")
+            print(f"  pair {i + 1} {side:4} {v:>9} nps  huge pages {huge} MB", flush=True)
+        ratios.append(got["dev"] / got["base"])
+    same = nodes["base"] == nodes["dev"]
+    sd = statistics.stdev(ratios) if len(ratios) > 1 else 0.0
+    print(f"{a.dev} vs {a.base}: nps x{statistics.mean(ratios):.4f} (pairs {min(ratios):.4f}-{max(ratios):.4f}, sd {sd:.4f}, "
+          f"dev faster in {sum(r > 1 for r in ratios)}/{len(ratios)})  base {int(statistics.mean(nps['base']))} "
+          f"dev {int(statistics.mean(nps['dev']))} nps  bench {'identical' if same else 'DIFFERS'} "
+          f"({nodes['base']} / {nodes['dev']})")
+
+
+# ---------------------------------------------------------------------------- setup
+# Pinned: another match runner or book would make new results incomparable with docs/tests.tsv.
+FASTCHESS_REPO, FASTCHESS_TAG = "https://github.com/Disservin/fastchess", "v1.8.3-alpha"
+BOOK_URL = "https://github.com/official-stockfish/books/raw/master/"
+BOOKS = {"UHO_Lichess_4852_v1.epd": "7a7f6470615a69c6cf23d565417701d38732876f480af90d67b42abade35644a",  # ./dev
+         "8moves_v3.pgn": "5835239f88cc2c7511b177c32392a69f3ede21819cf0616f80a7f907cd21d17e"}  # tools/gauntlet
+
+
+def gh_login():
+    """Whether the GitHub command-line tool is installed and logged in; only `release` needs it."""
+    return bool(shutil.which("gh")) and subprocess.run(["gh", "auth", "status"], capture_output=True).returncode == 0
+
+
+def setup_checks():
+    """[(kind of work, [(what, present, how to get it)])], in the order docs/setup.md describes them."""
+    tool = lambda name, how: (name, bool(shutil.which(name)), how)
+    path = lambda p, how: (str(p.relative_to(ROOT)), p.exists(), how)
+    nets = json.loads((ROOT / "nets" / "nets.json").read_text())
+    pkg = "system package"
+    numpy = subprocess.run(["python3", "-c", "import numpy"], capture_output=True).returncode == 0
+    return [
+        ("engine", [tool("git", pkg), tool("cmake", pkg), tool("ninja", pkg),
+                    ("C++ compiler", any(map(shutil.which, ("c++", "g++", "clang++"))), "system package: gcc or clang"),
+                    path(ROOT / "nets" / f"{nets['default']}.nnue", "fetched by the first cmake run")]),
+        ("games", [path(FASTCHESS, "./dev setup games"), *(path(DEV / "books" / b, "./dev setup games") for b in BOOKS),
+                   ("clang with PGO", CLANG_PGO, "system packages: clang, llvm (without them ./dev builds with GCC)")]),
+        ("release", [("GitHub login", gh_login(), "system package: github-cli, then gh auth login"),
+                     path(LLVM_MINGW, "docs/setup.md, Releases"), tool("wine", pkg),
+                     *([path(SDE, "docs/setup.md, Releases")] if any(emulated(t) and not is_arm(t) for t in TARGETS) else []),
+                     path(ANDROID_NDK, "docs/setup.md, Releases"),
+                     tool("aarch64-linux-gnu-g++", "system package: aarch64-linux-gnu-gcc"),
+                     tool("qemu-aarch64", "system package: qemu-user")]),
+        ("browser", [path(DEV / "emsdk" / "emsdk_env.sh", "docs/setup.md, The browser engine"), tool("node", pkg),
+                     tool("brotli", pkg), ("numpy", numpy, "system package: python-numpy")]),
+        ("gauntlet", [path(DEV / "engines", "docs/setup.md, The gauntlet")]),
+        ("training", [tool("cargo", "system package: rust"), tool("nvidia-smi", "NVIDIA driver"),
+                      ("CUDA toolkit", bool(shutil.which("nvcc")) or Path("/opt/cuda").is_dir(), "system package: cuda"),
+                      path(DEV / "bullet", "docs/setup.md, Training")]),
+    ]
+
+
+def cmd_setup(a):
+    import hashlib
+    import io
+    import urllib.request
+    import zipfile
+    if a.what == "games":
+        if not FASTCHESS.exists():
+            print(f"fastchess {FASTCHESS_TAG}: cloning and building", flush=True)
+            shutil.rmtree(FASTCHESS.parent, ignore_errors=True)
+            try:
+                sh(["git", "clone", "-q", "--depth", "1", "--branch", FASTCHESS_TAG, FASTCHESS_REPO, str(FASTCHESS.parent)])
+                sh(["make", "-j4"], cwd=FASTCHESS.parent)
+            except subprocess.CalledProcessError as e:
+                die(f"fastchess: {(e.stderr or '').strip()[-600:]}")
+        for name, sha in BOOKS.items():
+            book = DEV / "books" / name
+            if book.exists():
+                continue
+            print(f"book {name}: downloading", flush=True)
+            with urllib.request.urlopen(BOOK_URL + name + ".zip") as r:
+                data = zipfile.ZipFile(io.BytesIO(r.read())).read(name)
+            if hashlib.sha256(data).hexdigest() != sha:
+                die(f"{name}: not the book the recorded tests used (sha256 differs)")
+            book.parent.mkdir(parents=True, exist_ok=True)
+            book.write_bytes(data)
+        (DEV / "runs").mkdir(parents=True, exist_ok=True)
+    for work, checks in setup_checks():
+        missing = [(what, how) for what, ok, how in checks if not ok]
+        print(f"{work:9} " + ("ready" if not missing else "; ".join(f"missing {w} ({h})" for w, h in missing)))
+
+
+# ---------------------------------------------------------------------------- wasm
+def cmd_wasm(a):
+    emsdk = DEV / "emsdk"
+    if not (emsdk / "emsdk_env.sh").exists():
+        die("no .dev/emsdk (docs/setup.md, The browser engine)")
+    out = ROOT / "build" / "wasm"
+    script = (f'source "{emsdk}/emsdk_env.sh" >/dev/null 2>&1 && '
+              f'emcmake cmake -S "{ROOT}" -B "{out}" -G Ninja >/dev/null && cmake --build "{out}"')
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    if r.returncode:
+        die(f"wasm build failed:\n{r.stdout[-3000:]}{r.stderr[-3000:]}")
+    check_credits([(out / f"{engine}.libs", "web") for engine in ("ironfang", "ironfang-relaxed")], die)
+    # The web net is the default net with int8 rows: the native engine benches the same file (native/).
+    web_net = out / "native" / (json.loads((out / "net.json").read_text())["name"] + ".nnue")
+    native_nodes, native_nps, _ = pinned_bench(build("wt", net_l1(web_net), net=web_net), a.cpu, web_net)
+    print(f"native wt with {web_net.name} Bench: {native_nodes} nodes {native_nps} nps")
+    for engine in ("ironfang.js", "ironfang-relaxed.js"):
+        r = subprocess.run(["taskset", "-c", str(a.cpu), "node", str(ROOT / "tools/wasm/run.mjs"), str(out / engine),
+                            "bench"], capture_output=True, text=True)
+        m = re.search(r"Bench: (\d+) nodes (\d+) nps", r.stdout)
+        if not m:
+            die(f"no bench output from {engine}:\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
+        nodes, nps = int(m.group(1)), int(m.group(2))
+        print(f"{engine} (node) Bench: {nodes} nodes {nps} nps; x{nps / native_nps:.3f} native; "
+              f"bench {'identical' if nodes == native_nodes else 'DIFFERS'}")
+    for browser in a.browser or []:
+        r = subprocess.run(["node", str(ROOT / "tools/wasm/browser_test.mjs"), str(out), browser, "isready", "bench"],
+                           capture_output=True, text=True, timeout=240)
+        m = re.search(r"Bench: (\d+) nodes (\d+) nps", r.stdout)
+        v = re.search(r"Ironfang WebAssembly, (\S+)", r.stdout)
+        print(f"{browser} worker ({v.group(1) if v else '?'}) " + (f"Bench: {m.group(1)} nodes {m.group(2)} nps; bench "
+              f"{'identical' if int(m.group(1)) == native_nodes else 'DIFFERS'}" if m else f"failed: {r.stderr.strip()[-300:]}"))
+
+
+# ---------------------------------------------------------------------------- release
+def git(*args):
+    return sh(["git", "-C", str(ROOT), *args])
+
+
+def release_build(out, net, target, step, windows=False, profile=None):
+    """A release build (target: a TARGETS name or "native") plus ctest (Windows: cross-compiled, ctest runs the
+    tests under Wine; a target this CPU lacks: under SDE or QEMU, or not at all on Windows, built with
+    `profile`)."""
+    log = DEV / "build.log"
+    args = [f"-DIRONFANG_NET={net}", *target_args(target)]
+    if not windows and emulated(target):
+        args.append(f"-DCMAKE_CROSSCOMPILING_EMULATOR={';'.join(emulator_cmd(target))}")
+    with log.open("w") as f:
+        try:
+            cmake_build(ROOT, out, args, f, target=None, windows=windows, cpu=target, profile=profile)
+            if windows and emulated(target):
+                return out / "ironfang.exe"
+            tests = emulator_twin(out) if is_android(target) else out
+            subprocess.run(["ctest", "--test-dir", str(tests), "--output-on-failure"], check=True, stdout=f, stderr=f)
+        except subprocess.CalledProcessError:
+            step(f"build/test ({'windows ' if windows else ''}{target}) failed, see {log}")
+    return out / ("ironfang.exe" if windows else "ironfang")
+
+
+# Compilers build parts of their own libraries into a program, and some licences ask that a notice comes with it.
+# For each system: file names of such libraries -> the words in NOTICE that begin their credit, or None if a
+# program needs none: LLVM's, GCC's and glibc's licences make an exception for that, and dlmalloc is in the
+# public domain. A library that is missing here stops the release until somebody has read its licence.
+RUNTIME_CREDITS = {
+    "linux": {r"crt(begin|end)\.o|libgcc\.a": None, r"crt[1in]\.o|libc_nonshared\.a": None},
+    "windows": {r"crt2\.o|lib(mingw32|mingwex|msvcrt|ucrt\w*)\.a": "Runtime of the Windows programs only: MinGW-w64",
+                r"libc\+\+(abi)?\.a|libunwind\.a|libclang_rt\.builtins-x86_64\.a": None},
+    "android": {r"crtbegin_dynamic\.o|crtend_android\.o": "Startup code of the Android programs only",
+                r"libc\+\+(_static|abi)\.a|libunwind\.a|libclang_rt\.builtins-aarch64-android\.a": None},
+    "web": {r"lib(c|stubs|noexit|emcc-\w+)\.a": "Runtime of the WebAssembly engine only",
+            r"libc\+\+(abi)?-\w+\.a|libunwind-\w+\.a|libclang_rt\.builtins\.a|libdlmalloc\.a": None},
+}
+
+
+def windows_library(member, index={}):
+    """The names of llvm-mingw's libraries that contain the object file member: the linker's list for Windows
+    names only the object file."""
+    if not index:
+        for lib in [*LLVM_MINGW.glob("x86_64-w64-mingw32/lib/*.a"), *LLVM_MINGW.glob("lib/clang/*/lib/**/*x86_64.a")]:
+            for name in sh([str(LLVM_MINGW / "bin" / "llvm-ar"), "t", str(lib)]).splitlines():
+                index.setdefault(name, set()).add(lib.name)
+    return index.get(member, {member})
+
+
+def linked_libraries(link_list, system):
+    """The libraries and startup files with a part in a program, by file name, from the list its linker wrote:
+    a map (GNU ld's or LLD's), or for the web engine the output of --why-extract."""
+    text = link_list.read_text(errors="replace")
+    if system == "web":
+        files = re.findall(r"^[^\t]*\t([^\t]+)\t", text, re.M)[1:]  # without the heading
+    elif "Linker script and memory map" in text:  # GNU ld: address, size, file
+        text = text.split("Linker script and memory map")[1]
+        files = [f for size, f in re.findall(r" 0x[0-9a-f]+ +0x([0-9a-f]+) (\S+\.(?:o|a\(\S+\)))$", text, re.M)
+                 if int(size, 16)]
+    else:  # LLD: addresses, size, alignment, then after exactly nine spaces file:(section)
+        files = [f for size, f in re.findall(r"^ *(?:[0-9a-f]+ +)?[0-9a-f]+ +([0-9a-f]+) +\d+ {9}(?! )(.+?):\(", text, re.M)
+                 if int(size, 16)]
+    own = re.compile(r"<internal>|(.*\.lto|lto-llvm-.*|.*\.ltrans|.*\.[cp]+)\.o(bj)?|libironfang_core(_relaxed)?\.a")
+    names, found_own = set(), False
+    for f in set(files):
+        name = re.sub(r"\(.*", "", f).rsplit("/", 1)[-1]
+        candidates = windows_library(name) if system == "windows" else {name}
+        if candidates == {name} and own.fullmatch(name):
+            found_own = True
+        else:
+            names |= candidates
+    if not found_own:
+        raise ValueError(f"{link_list} does not name Ironfang's own code: it is not read correctly")
+    return names
+
+
+def check_credits(link_lists, fail):
+    """Every library in the programs [(linker's list, system)] is known, and NOTICE has the credit it needs."""
+    notice = " ".join((ROOT / "NOTICE").read_text().split())
+    problems = set()
+    for link_list, system in link_lists:
+        try:
+            libraries = linked_libraries(link_list, system)
+        except (OSError, ValueError) as e:
+            fail(f"cannot check the credits: {e}")
+        for name in libraries:
+            credits = [c for pattern, c in RUNTIME_CREDITS[system].items() if re.fullmatch(pattern, name)]
+            if not credits:
+                problems.add(f"the {system} program contains {name}, which RUNTIME_CREDITS in dev does not know")
+            elif credits[0] and credits[0] not in notice:
+                problems.add(f"the {system} program contains {name}, and NOTICE lacks '{credits[0]}'")
+    if problems:
+        fail("credits are missing (docs/tooling.md, release):\n  " + "\n  ".join(sorted(problems)))
+
+
+def asset_names(version, target):
+    """(Linux tarball or Android zip, Windows zip) of a release target; an ARM target has only the first."""
+    if is_android(target):
+        return f"ironfang-{version}-{target}.zip", None
+    return f"ironfang-{version}-linux-{target}.tar.gz", f"ironfang-{version}-windows-{target}.zip"
+
+
+def package_assets(out, version, target, linux, windows):
+    """The target's archives in out: a tarball (folder with ironfang, LICENSE, NOTICE; for Android a zip with
+    ironfang-<vN>-<target>, the name that apps list) and, if windows is given, a zip (folder with
+    ironfang-<vN>-<target>.exe, LICENSE, NOTICE)."""
+    tar_name, zip_name = asset_names(version, target)
+    made = []
+    for binary, archive, binary_name in ((linux, tar_name,
+                                          f"ironfang-{version}-{target}" if is_android(target) else "ironfang"),
+                                         (windows, zip_name, f"ironfang-{version}-{target}.exe")):
+        if not binary:
+            continue
+        folder = archive.removesuffix(".tar.gz").removesuffix(".zip")
+        pkg = out / folder
+        shutil.rmtree(pkg, ignore_errors=True)
+        pkg.mkdir()
+        shutil.copy2(binary, pkg / binary_name)
+        for text in ("LICENSE", "NOTICE"):
+            shutil.copy2(ROOT / text, pkg / text)
+        (out / archive).unlink(missing_ok=True)
+        if archive.endswith(".zip"):
+            sh(["python3", "-m", "zipfile", "-c", archive, folder], cwd=out)
+        else:
+            sh(["tar", "-czf", archive, folder], cwd=out)
+        made.append(out / archive)
+    return made
+
+
+def release_notes(version, net, bench, assets, added=None):
+    """Release notes: the "which build" table over the targets present in assets (names), a line of advice.
+    added: (date, [targets]) attached after the release was published. GitHub shows each asset's SHA-256."""
+    rows = [f"| **{t}** | {needs} |" for t, (_, _, needs, _) in TARGETS.items() if asset_names(version, t)[0] in assets]
+    lines = [
+        f"Ironfang {version} with the net **{net}** · `Bench: {bench}`",
+        "",
+        "| build | needs |",
+        "| :-- | :-- |",
+        *rows,
+        "",
+        f"Files are named `ironfang-{version}-<os>-<build>`: `.tar.gz` for Linux, `.zip` for Windows 10/11 "
+        "and for Android.",
+        "",
+        "Not sure? Take **x86-64-bmi2**; if it stops with an illegal-instruction error, take "
+        "**x86-64-sse41-popcnt**. All builds play the same moves, only the speed differs. On Linux, "
+        "`grep -wo -e avx512_vnni -e avx512bw -e avx_vnni -e avx2 -e bmi2 /proc/cpuinfo | sort -u` shows what the "
+        "CPU has.",
+        "",
+        "The AVX-512 builds were checked under Intel's SDE emulator, not timed on an AVX-512 CPU: if x86-64-bmi2 "
+        "is faster on yours, use that.",
+    ]
+    if any(is_arm(t) and not is_android(t) and asset_names(version, t)[0] in assets for t in TARGETS):
+        lines += ["", "The armv8 builds are for Linux on 64-bit ARM. They were checked under the QEMU emulator, not timed on "
+                  "an ARM CPU. **armv8** runs on all of them; `grep -wo asimddp /proc/cpuinfo | sort -u` prints a line "
+                  "if yours can run **armv8-dotprod** too."]
+    if any(is_android(t) and asset_names(version, t)[0] in assets for t in TARGETS):
+        lines += ["", "The android builds are for apps that accept UCI engines, such as DroidFish. Try "
+                  "**android-armv8-dotprod** first, which is about 20% faster; if it does not start, take "
+                  "**android-armv8**, which runs on every 64-bit phone with Android 10 or later."]
+    if added:
+        lines += ["", f"Added {added[0]}: the {' and '.join(added[1])} builds (same engine, same bench)."]
+    lines += ["", "Ironfang is free software under the GNU Affero General Public License, version 3: you may use, change and "
+              "pass on all of it under the terms in LICENSE. The source code is in this repository. NOTICE names the parts "
+              "that come from other projects."]
+    return "\n".join(lines)
+
+
+def release_assets(version):
+    """The assets of a release on GitHub: name -> (sha256, upload time), or None if there is no release."""
+    r = subprocess.run(["gh", "release", "view", version, "--repo", REPO, "--json", "assets"],
+                       capture_output=True, text=True)
+    if r.returncode:
+        return None
+    return {x["name"]: (x["digest"].removeprefix("sha256:"), x["createdAt"]) for x in json.loads(r.stdout)["assets"]}
+
+
+def check_published(ref):
+    """Stops unless ref ("heads/<branch>" or "tags/<tag>") on GitHub is the commit that is checked out here. The id of
+    a commit covers all of its files, so the source, LICENSE and NOTICE are then the same there as here."""
+    head = git("rev-parse", "HEAD")
+    for wait in (2, 4, 8, 0):  # GitHub may need a moment after a push
+        r = subprocess.run(["gh", "api", f"repos/{REPO}/commits/{ref}", "--jq", ".sha"], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip() == head:
+            return
+        time.sleep(wait)
+    die(f"{ref} of {REPO} is not the commit {head[:10]} that is checked out here: the public files may differ from ours")
+
+
+def build_targets(out, net, targets, windows, step):
+    """Linux (and with windows, for x86-64 also Windows) release builds of targets, each tested:
+    [(target, linux, windows or None)]."""
+    built = []
+    for target in targets:
+        linux = release_build(out / target, net, target, step)
+        profile = out / target / "pgo" / "ironfang.profdata"
+        win = (release_build(out / f"windows-{target}", net, target, step, windows=True,
+                             profile=profile if CLANG_PGO and profile.exists() else None)
+               if windows and not is_arm(target) else None)
+        built.append((target, linux, win))
+    return built
+
+
+def check_binaries(binaries, version, bench_nodes, step):
+    """Every binary [(binary, target)] contains only libraries that NOTICE accounts for, and every one that can run
+    here benches bench_nodes and reports Ironfang <version>; the others (Windows builds of targets this CPU
+    lacks) are named."""
+    check_credits([(b.parent / "ironfang.map", "windows" if b.suffix == ".exe" else "android" if is_android(t) else "linux")
+                   for b, t in binaries], step)
+    runnable = [(b, t) for b, t in binaries if runs_here(b, t)]
+    got = {b: bench(b, target=t)[0] for b, t in runnable}
+    wrong = {str(b): n for b, n in got.items() if n != bench_nodes}
+    if wrong:
+        step(f"bench differs from {bench_nodes}: {wrong}")
+    for b, t in runnable:
+        uci = subprocess.run(exe_cmd(b, t), input="uci\nquit\n", text=True, capture_output=True).stdout
+        if f"id name Ironfang {version}" not in uci:
+            step(f"{b} does not report Ironfang {version}")
+    for b, t in binaries:
+        if not runs_here(b, t):
+            print(f"not run (SDE does not run under Wine): {b}", flush=True)
+
+
+def cmd_release(a):
+    """Nothing is public before every program is built, tested and packed. Every later step checks whether it is
+    already done, so a release that failed can simply be run again; only the programs are built again."""
+    version = a.version
+    if not re.fullmatch(r"v\d+", version):
+        die(f"version must be v and a number, got {version}")
+    nets = json.loads((ROOT / "nets" / "nets.json").read_text())
+    net = nets["default"]
+    cmakelists = ROOT / "CMakeLists.txt"
+    original = cmakelists.read_text()
+    current = re.search(r'set\(IRONFANG_VERSION "(v\d+)"\)', original)[1]
+    head_subject = git("log", "-1", "--format=%s")
+    resuming = head_subject.startswith(f"release: {version} ")
+    title = f"Ironfang {version} · {net}"
+
+    def step(msg):
+        print(f"release {version}: {msg}", flush=True)
+
+    # Preconditions.
+    if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
+        die("releases are made from main")
+    if git("status", "--porcelain"):
+        die("the working tree has changes or new files that are not committed: the programs would contain more than "
+            "the published source")
+    if not re.search(rf"[:/]{REPO}(\.git)?/?$", git("remote", "get-url", "--push", "origin")):
+        die(f"origin is not {REPO}: releases are made from a clone of that repository")
+    if not gh_login():
+        die("no GitHub login: gh auth login (docs/setup.md, Releases)")
+    if not a.no_windows and not ((LLVM_MINGW / "bin").is_dir() and WINE):
+        die(f"the Windows build needs {LLVM_MINGW} and wine (or pass --no-windows)")
+    m = re.search(r"^Bench: (\d+)", git("log", "-1", "--format=%B"), re.M)
+    if not m:
+        die("HEAD's commit message has no Bench line")
+    expected_bench = int(m[1])
+    out = DEV / "release" / version
+    if a.add_assets:
+        release_add_assets(a, version, nets, current, expected_bench, out, step)
+        return
+
+    if not resuming and current == version:
+        die(f"CMakeLists.txt already says {version} but HEAD is not its release commit")
+    if not resuming and int(version[1:]) <= int(current[1:]):
+        die(f"{version} is not newer than the current {current}")
+    tag_sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "-q", "--verify", f"refs/tags/{version}^{{commit}}"],
+                             text=True, capture_output=True).stdout.strip()
+    if tag_sha and not (resuming and tag_sha == git("rev-parse", "HEAD")):
+        die(f"tag {version} already exists at {tag_sha[:10]}")
+    git("fetch", "-q", "origin", "main")
+    if subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"]).returncode:
+        die(f"main of {REPO} has commits that are missing here; pull them first")
+    if (release_assets("nets") or {}).get(f"{net}.nnue", ("",))[0] != nets["nets"][net]["sha256"]:
+        die(f"the release 'nets' of {REPO} has no {net}.nnue with the checksum in nets/nets.json; upload it first")
+
+    # 1. Version bump, builds, tests, archives.
+    step(f"building and testing ({net}, native + {', '.join(TARGETS)}, {FLAVOUR}"
+         + ("" if a.no_windows else "; x86-64 also for windows, llvm-mingw-pgo") + ")")
+    try:
+        if not resuming:
+            cmakelists.write_text(original.replace(f'set(IRONFANG_VERSION "{current}")',
+                                                   f'set(IRONFANG_VERSION "{version}")'))
+        native = release_build(out / "native", net, "native", die)
+        built = build_targets(out, net, TARGETS, not a.no_windows, die)
+        check_binaries([(native, None)] + [(b, t) for t, linux, win in built for b in (linux, win) if b], version,
+                       expected_bench, die)
+        archives = [x for target, linux, win in built for x in package_assets(out, version, target, linux, win)]
+    except BaseException:  # also Ctrl-C, and the exit that die() causes
+        cmakelists.write_text(original)
+        raise
+    step(f"bench {expected_bench}, ctest passed, {len(archives)} archives in {out}")
+
+    # 2. Commit and annotated tag.
+    if not resuming:
+        git("commit", "-q", "-m", f"release: {version} · {net}\n\nBench: {expected_bench}", "--", "CMakeLists.txt")
+        step(f"committed {git('rev-parse', '--short', 'HEAD')}")
+    if not tag_sha:
+        git("tag", "-a", version, "-m", f"{title}\n\nBench: {expected_bench}")
+        step(f"tagged {version}")
+    if a.local:
+        step("--local: stopping before push, GitHub release and deploy")
+        return
+
+    # 3. Push (never forced; main and the tag together or neither), then the GitHub release on this commit.
+    git("push", "-q", "--atomic", "origin", "main", f"refs/tags/{version}")
+    step("pushed main and tag")
+    check_published(f"tags/{version}")
+    if release_assets(version) is not None:
+        step(f"GitHub release {version} already exists, not touched (--add-assets attaches missing targets)")
+    else:
+        notes = release_notes(version, net, expected_bench, {x.name for x in archives})
+        sh(["gh", "release", "create", version, "--repo", REPO, "--verify-tag", "--title", title, "--notes", notes,
+            *map(str, archives)])
+        step(f"published GitHub release '{title}' ({len(archives)} files)")
+
+    # 4. The native program for a bot.
+    if a.no_deploy or not DEPLOY_DIR:
+        return
+    DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
+    target = DEPLOY_DIR / f"ironfang-{version}"
+    tmp = DEPLOY_DIR / f".ironfang-{version}.tmp"
+    shutil.copy2(native, tmp)
+    os.replace(tmp, target)
+    link, tmp_link = DEPLOY_DIR / "ironfang", DEPLOY_DIR / ".ironfang.link"
+    if link.exists() and not link.is_symlink():
+        die(f"{link} is a regular file; move it away and re-run")
+    tmp_link.unlink(missing_ok=True)
+    tmp_link.symlink_to(target.name)
+    os.replace(tmp_link, link)  # atomic: a running bot keeps its old binary open
+    step(f"deployed {link} -> {target.name}")
+
+
+def release_add_assets(a, version, nets, current, expected_bench, out, step):
+    """--add-assets: build the targets the release on GitHub lacks from HEAD, which must be public and the same engine
+    (CMakeLists.txt at version, HEAD's bench = the tag's), upload them and rewrite the notes. No commit, tag or deploy."""
+    net = nets["default"]
+    check_published("heads/main")
+    if current != version:
+        die(f"CMakeLists.txt says {current}: --add-assets builds {version} binaries from HEAD")
+    tag_message = git("log", "-1", "--format=%B", f"refs/tags/{version}^{{commit}}")
+    m = re.search(r"^Bench: (\d+)", tag_message, re.M)
+    if not m or int(m[1]) != expected_bench:
+        die(f"HEAD's bench {expected_bench} is not {version}'s ({m[1] if m else 'none'}): not the same engine")
+    published = release_assets(version)
+    if published is None:
+        die(f"{REPO} has no release {version}")
+    if json.loads(sh(["gh", "release", "view", version, "--repo", REPO, "--json", "name"]))["name"] != \
+            f"Ironfang {version} · {net}":
+        die(f"release {version} does not embed {net}, the default net now")
+    wanted = {t: asset_names(version, t)[: 1 if a.no_windows or is_arm(t) else 2] for t in TARGETS}
+    missing = [t for t, names in wanted.items() if any(n not in published for n in names)]
+    if missing:
+        step(f"building and testing {', '.join(missing)} ({net}, {FLAVOUR}"
+             + ("" if a.no_windows else "; x86-64 also for windows, llvm-mingw-pgo") + ")")
+        built = build_targets(out, net, missing, not a.no_windows, die)
+        check_binaries([(b, t) for t, linux, win in built for b in (linux, win) if b], version, expected_bench, die)
+        step(f"bench {expected_bench}, ctest passed")
+        archives = [x for target, linux, win in built
+                    for x in package_assets(out, version, target, linux, win) if x.name not in published]
+        sh(["gh", "release", "upload", version, "--repo", REPO, *map(str, archives)])
+        step(f"uploaded {', '.join(x.name for x in archives)}")
+    else:
+        step("every target is attached already")
+    # Notes over every attached file. Targets uploaded over an hour after the release's first files are
+    # named as added later (with the day), for those who downloaded before.
+    assets = release_assets(version)
+    uploaded = {t: dt.datetime.fromisoformat(assets[asset_names(version, t)[0]][1].replace("Z", "+00:00"))
+                for t in TARGETS if asset_names(version, t)[0] in assets}
+    first = min(uploaded.values())
+    later = [t for t, when in uploaded.items() if when - first > dt.timedelta(hours=1)]
+    added = (max(uploaded[t] for t in later).date().isoformat(), later) if later else None
+    notes = release_notes(version, net, expected_bench, assets, added)
+    sh(["gh", "release", "edit", version, "--repo", REPO, "--notes", notes])
+    step("release notes updated")
+
+
+# ---------------------------------------------------------------------------- main
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    t = sub.add_parser("setup")
+    t.add_argument("what", nargs="?", default="check", choices=("check", "games"), help="check (default) or games")
+    b = sub.add_parser("build"); b.add_argument("ref")
+    b = sub.add_parser("bench"); b.add_argument("ref", nargs="?", default="wt", help="<ref> or <ref>:<file.nnue>")
+    s = sub.add_parser("sprt")
+    s.add_argument("base"); s.add_argument("dev")
+    s.add_argument("--tc", default="stc", help=TC_HELP)
+    s.add_argument("--bounds", default="gain", help="gain | nonreg | 'elo0,elo1' (normalized Elo)")
+    s.add_argument("--threads", type=int, default=1, help="engine Threads (hash x N, ledger tc '<tc> tN')")
+    s.add_argument("--concurrency", type=int, default=None, help="default (usable threads) / --threads")
+    s.add_argument("--note", default="")
+    s.add_argument("--force", action="store_true")
+    m = sub.add_parser("match")
+    m.add_argument("base"); m.add_argument("dev")
+    m.add_argument("--games", type=int, default=600, help="games (rounded up to pairs)")
+    m.add_argument("--tc", default="stc", help=TC_HELP)
+    m.add_argument("--nodes", type=int, default=0, help="fixed nodes per move instead of --tc (breakage checks, not strength)")
+    m.add_argument("--threads", type=int, default=1, help="engine Threads (hash x N, ledger tc '<tc> tN')")
+    m.add_argument("--concurrency", type=int, default=None, help="default (usable threads) / --threads")
+    m.add_argument("--note", default="")
+    m.add_argument("--force", action="store_true")
+    n = sub.add_parser("nps"); n.add_argument("base"); n.add_argument("dev")
+    n.add_argument("--pairs", type=int, default=5)
+    n.add_argument("--cpu", type=int, default=2, help="CPU to pin to: one of the performance cores")
+    n.add_argument("--force", action="store_true", help="run even if an SPRT, a training or a bot is running")
+    w = sub.add_parser("wasm")
+    w.add_argument("--browser", action="append", choices=("chrome", "firefox"), help="also run the worker headless")
+    w.add_argument("--cpu", type=int, default=2, help="CPU to pin the node and native benches to")
+    r = sub.add_parser("release"); r.add_argument("version", help="new engine version, vN")
+    r.add_argument("--local", action="store_true", help="stop after commit + tag (no push, release, deploy)")
+    r.add_argument("--no-deploy", action="store_true", help="copy nothing to IRONFANG_DEPLOY_DIR")
+    r.add_argument("--no-windows", action="store_true", help="skip the Windows build (needs .dev/llvm-mingw and wine)")
+    r.add_argument("--add-assets", action="store_true",
+                   help="attach the targets an existing release lacks (built from HEAD: same version and bench)")
+    a = p.parse_args()
+    DEV.mkdir(exist_ok=True)
+
+    if a.cmd == "setup":
+        cmd_setup(a)
+    elif a.cmd == "build":
+        print(build(a.ref))
+    elif a.cmd == "bench":
+        ref, net = split_net(a.ref)
+        nodes, nps = bench(build(ref, net_l1(net), net=net), net, split_target(ref)[1])
+        print(f"Bench: {nodes}  ({nps} nps)")
+    elif a.cmd in ("sprt", "match"):
+        cmd_sprt(a)
+    elif a.cmd == "nps":
+        cmd_nps(a)
+    elif a.cmd == "wasm":
+        cmd_wasm(a)
+    elif a.cmd == "release":
+        cmd_release(a)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as e:
+        die(f"{' '.join(map(str, e.cmd[:5]))} ... failed: {(e.stderr or '').strip()}")

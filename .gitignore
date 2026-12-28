@@ -1,0 +1,25 @@
+# Build trees (build/ and its subfolders)
+/build*/
+
+# Networks: fetched by CMake from the GitHub release named in nets/nets.json
+/nets/*.nnue
+
+# Development tools, engines, books and run logs (./dev)
+/.dev/
+
+# Trainer outputs
+/train/bullet/target/
+/train/bullet/checkpoints/
+/train/bullet/logs/
+
+# Tool caches
+__pycache__/
+/compile_commands.json
+/.cache/
+perf.data*
+
+# Local editor / assistant settings, and everyone's own instructions for their AI agents
+/.claude/settings.local.json
+/AGENTS.md
+/CLAUDE.md
+/CLAUDE.local.md

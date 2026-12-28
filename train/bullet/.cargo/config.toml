@@ -1,0 +1,3 @@
+[env]
+# bullet-gpu needs the CUDA toolkit root (Arch installs it in /opt/cuda). An exported CUDA_PATH wins.
+CUDA_PATH = { value = "/opt/cuda", force = false }

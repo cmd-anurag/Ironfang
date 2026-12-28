@@ -1,0 +1,14 @@
+name	version	rating	error	blitz	blitz_error	set	dir	cmd	options	source (rating: CCRL 40/15 single-CPU, list computed 2026-12-24; blitz: CCRL Blitz single-CPU, 2026-12-25; '-' = unrated guest; sha256 prefix of the binary)
+motor	Motor 0.9.0	3570	9	3695	9	a	motor-0.9.0	motor	-	github martinnovaak/motor tag v0.9.0 (1f32d94), built from source (make, clang, -march=native; only a Windows exe was released); d745b477
+akimbo	akimbo 1.0.0	3473	9	3569	9	a	akimbo-1.0.0	akimbo-1.0.0-avx2	-	github jw1912/akimbo release v1.0.0; 879c7690
+willow	Willow 4.0	3443	10	3533	9	a	willow-4.0	lowerpromo:willow-v3-linux	-	github Adam-Kulju/Willow release 4.0.0.1 (= 4.0 with the UCI name fixed); promotions uppercase, runs behind lowerpromo.py; 6126807e
+leorik	Leorik 3.2	3402	11	3489	11	a	leorik-3.2	Leorik-3.2.1	-	github lithander/Leorik release 3.2 Linux zip (binary 3.2.1, net 640HL-S-5io8-6116M-FRCv1); 4aeda752
+illumina	Illumina 3.0	3371	10	3439	10	a	illumina-3	illumina_3_bmi2_linux_64-bit	-	github Mergener/illumina release 3; cdfdf2b5
+sf11	Stockfish 11	3491	11	3564	15	b	stockfish-11	stockfish	-	github official-stockfish/Stockfish tag sf_11 (c3483fa), built from source (make build ARCH=x86-64-bmi2); last classical-eval release; 6a18ab26
+rubichess	RubiChess 20240817	3567	7	3693	7	b	rubichess-20240817	RubiChess-20240817_x86-64-bmi2	-	github Matthies/RubiChess release 20240817 zip (linux bmi2 binary + nn-bc638d5ec9-20240730.nnue); 39adb81e
+berserk	Berserk 13	3585	5	3725	7	b	berserk-13	berserk	-	github jhonnold/berserk tag 13 (9439b87), built from source (make build ARCH=avx2-pext) with the release's berserk-d43206fe90e4.nn; f63d516f
+stormphrax	Stormphrax 8.0.0	3607	8	3747	10	b	stormphrax-8.0.0	stormphrax-8.0.0-avx2-bmi2	-	github Ciekce/Stormphrax release v8.0.0; 01aa7cfa
+reckless	Reckless 0.9.0	3620	8	3770	9	b	reckless-0.9.0	reckless-linux-avx2	-	github codedeliveryservice/Reckless release v0.9.0; 09ba1634
+plentychess	PlentyChess 8.0.0	3616	9	3773	10	b	plentychess-8.0.0	PlentyChess-8.0.0-linux-bmi2	-	github Yoshie2000/PlentyChess release b-v8.0.0; 42ecf34d
+pawnocchio	pawnocchio 2.0	-	-	3759	10	b	pawnocchio-2.0	pawnocchio-2.0-linux-x86_64_v3	-	github JonathanHallstrom/pawnocchio release v2.0; no single-CPU entry on CCRL 40/15; e0b85431
+viridithas	Viridithas 20.0.0	3609	8	3751	10	b	viridithas-20.0.0	viridithas-20-linux-x86-64-v3	-	github cosmobobak/viridithas release v20.0.0; eb53de2f
