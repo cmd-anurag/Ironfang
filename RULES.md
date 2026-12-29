@@ -45,7 +45,7 @@ ctest --test-dir build
 
 1. Every commit message ends with a line `Bench: <number>`. If the number has not changed, no games are needed.
 2. A commit message is one line that says what the change does, followed by the `Bench:` line.
-3. A commit contains a meaningful amount of work. Small changes are collected.
+3. A commit contains one change that is complete and can be reverted on its own. It may be small. Minor corrections to the wording of documents or comments are collected into one commit.
 4. A change that alters the bench is made on a branch, and so is a new value in `include/searchparams.h`. It needs a passed SPRT at the short time control. Changes to the search need a second one at the long time control. Simplifications are tested with `--bounds nonreg`. The bounds are never widened.
 5. Rules of the search that depend on each other are changed and tested together. If such a set brings no gain, it is put aside as a whole, because its parts would be too small to measure.
 6. An SPRT runs until it passes or fails. A test that was stopped does not count as passed. It may be stopped early in these cases:
