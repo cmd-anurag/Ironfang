@@ -23,8 +23,8 @@ bool covers(const BitBoard& board);
 // The value of a node: a win or loss (TABLEBASE_WIN_SCORE less ply) or a draw. Empty if the probe fails.
 std::optional<int> probeWDL(const BitBoard& board, int ply);
 
-// The root moves that keep the best result, those that win fastest (or lose slowest) if the tables know, and
-// what they lead to: 1 a win, 0 a draw, -1 a loss.
+// The root moves that keep the best result, and what they lead to: 1 a win, 0 a draw, -1 a loss. If a win is
+// safe from the 50-move rule, these are all the moves that keep it safe, not only the fastest.
 struct RootResult {
     std::vector<Move> moves;
     int outcome;

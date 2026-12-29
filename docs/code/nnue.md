@@ -47,7 +47,7 @@ This gives 32 × 3 × 704 = 67,584 inputs, of which at most 32 are switched on a
 3. **The small layers.** Two layers with 32 outputs each follow, and then the final one. Each output is used twice, as it is and squared. The last layer also sees the output of the first small layer directly.
 4. **A shortcut.** The difference between two outputs of the first small layer is added directly to the final result. This makes it easy for the network to learn the simple part of an evaluation, such as material.
 
-There are 32 versions of the small layers. Which one is used depends on the number of pieces and on which sides have a queen (`smallLayerSet`). An endgame can thus be judged by different rules than an opening, at no extra cost, because only one version runs at a time.
+There are 32 versions of the small layers. Which one is used depends on the number of pieces and on which sides have a queen (`smallLayerSet`). An endgame can thus be judged by different rules than an opening, at no extra cost, because only one version runs at a time. Stockfish uses the same shortcut and the same 32 versions.
 
 All calculations use whole numbers. This is faster than floating-point arithmetic, and it guarantees that every computer gets exactly the same result.
 

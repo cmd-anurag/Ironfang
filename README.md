@@ -27,6 +27,8 @@ networks are trained from random initialisation by its own trainer, which is bui
 
 These files run on most devices. There are faster ones for newer processors, and one for PCs without AVX2.
 The release page says which one fits yours. All of them play the same moves, only the speed differs.
+The Linux programs need glibc 2.38 or newer, which Ubuntu 24.04 and Debian 13 have, for example. On an older
+system, [build it yourself](#build-it-yourself).
 
 ## Using it
 

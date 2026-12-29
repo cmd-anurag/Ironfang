@@ -240,8 +240,8 @@ printf 'uci\nquit\n' | ./build/ironfang            # id name Ironfang vN, and th
   sha256 differs; the `uci` output names the embedded net.
 - **Strength also depends on speed.** At a time control, a slower build plays weaker moves with the same
   code. To compare your build with a release, run `bench` three times with each program on the same
-  computer, with nothing else running, and compare the middle values of `nps`. A `-march=native` build is
-  usually a few percent slower than the release for that CPU, because releases are compiled with a
+  computer, with nothing else running, and compare the middle values of `nps`. A `-march=native` build with
+  GCC is about 10% slower than the release for that CPU, because releases are compiled with Clang and a
   profile of the engine at work. If the difference is much larger, check which
   [kind of processor](#pcs-with-other-processors) you built for.
 - **A download can be checked too.** The release page shows the sha256 of every archive.
