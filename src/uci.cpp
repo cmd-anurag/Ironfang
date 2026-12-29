@@ -93,10 +93,18 @@ std::string readRest(std::istringstream& in) {
 // ---------------------------------------------------------------------------------------------
 // Options
 // ---------------------------------------------------------------------------------------------
-void setHash(const std::string&, int megabytes) {
-    if (!TT.resize(static_cast<size_t>(megabytes)))
-        printUciLine("info string not enough memory for Hash " + std::to_string(megabytes) +
-                     ", the size stays as it was");
+// The table often gets another size than the one that was asked for: a value outside the range is moved into
+// it, and the size is always a power of two. The user is told, because the chess program shows only its own
+// value.
+void setHash(const std::string& text, int megabytes) {
+    const bool enoughMemory = TT.resize(static_cast<size_t>(megabytes));
+    const std::string size = std::to_string(TT.megabytes()) + " MB";
+    const std::string wanted = std::to_string(toNumber<int>(text).value_or(megabytes)) + " MB";
+    if (!enoughMemory)
+        printUciLine("info string not enough memory for a hash table of " + wanted + ", it stays at " + size);
+    else if (size != wanted)
+        printUciLine("info string the hash table has " + size + " instead of " + wanted +
+                     " (its size is a power of two, at most " + std::to_string(TT_MAX_MEGABYTES) + " MB)");
 }
 
 void setEvalFile(const std::string& path, int) {
@@ -129,7 +137,7 @@ struct Option {
 const Option OPTIONS[] = {
     {"Threads", "spin", "1", 1, SINGLE_THREADED ? 1 : 128,
      [](const std::string&, int count) { Search::setThreads(count); }},
-    {"Hash", "spin", "64", 1, 1024, setHash},
+    {"Hash", "spin", "64", 1, TT_MAX_MEGABYTES, setHash},
     {"MultiPV", "spin", "1", 1, MAX_MOVES, [](const std::string&, int lines) { Search::setMultiPV(lines); }},
     {"Move Overhead", "spin", "10", 0, 5000,
      [](const std::string&, int ms) { TimeManager::setMoveOverhead(ms); }},

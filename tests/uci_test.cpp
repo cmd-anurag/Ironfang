@@ -1,5 +1,6 @@
 // The UCI commands (src/uci.cpp), given as text and judged by the lines printed in return: how `go`
-// reads its limits, what `position` does with an illegal move, and options with unusable values.
+// reads its limits, what `position` does with an illegal move, options with unusable values, and the size of
+// the hash table.
 #include "search.h"
 #include "uci.h"
 
@@ -101,7 +102,14 @@ static void testOptionValues() {
                                 "setoption name Threads value 99999999999\nsetoption name MultiPV value\n"
                                 "setoption name Move Overhead value x\nposition startpos\ngo depth 2");
     check(contains(out, "info depth 2 ") && contains(out, "bestmove "), "unusable option values", out);
-    run("setoption name Hash value 16");
+
+    // The engine says so if the table has another size than the one that was asked for, and only then.
+    std::string hash = run("setoption name Hash value 100");
+    check(contains(hash, "info string the hash table has 64 MB instead of 100 MB"), "Hash 100", hash);
+    hash = run("setoption name Hash value 0");
+    check(contains(hash, "info string the hash table has 1 MB instead of 0 MB"), "Hash 0", hash);
+    hash = run("setoption name Hash value 16");
+    check(hash.empty(), "Hash 16 needs no message", hash);
 }
 
 int main() {
