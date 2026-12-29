@@ -884,8 +884,8 @@ def release_assets(version):
 
 
 def check_published(ref):
-    """Stops unless ref ("heads/<branch>" or "tags/<tag>") on GitHub is the commit that is checked out here. The id of
-    a commit covers all of its files, so the source, LICENSE and NOTICE are then the same there as here."""
+    """Stops unless ref ("refs/heads/<branch>" or "refs/tags/<tag>") on GitHub is the commit that is checked out here.
+    The id of a commit covers all of its files, so the source, LICENSE and NOTICE are then the same there as here."""
     head = git("rev-parse", "HEAD")
     for wait in (2, 4, 8, 0):  # GitHub may need a moment after a push
         r = subprocess.run(["gh", "api", f"repos/{REPO}/commits/{ref}", "--jq", ".sha"], capture_output=True, text=True)
@@ -1013,7 +1013,7 @@ def cmd_release(a):
     # 3. Push (never forced; main and the tag together or neither), then the GitHub release on this commit.
     git("push", "-q", "--atomic", "origin", "main", f"refs/tags/{version}")
     step("pushed main and tag")
-    check_published(f"tags/{version}")
+    check_published(f"refs/tags/{version}")
     if release_assets(version) is not None:
         step(f"GitHub release {version} already exists, not touched (--add-assets attaches missing targets)")
     else:
@@ -1043,7 +1043,7 @@ def release_add_assets(a, version, nets, current, expected_bench, out, step):
     """--add-assets: build the targets the release on GitHub lacks from HEAD, which must be public and the same engine
     (CMakeLists.txt at version, HEAD's bench = the tag's), upload them and rewrite the notes. No commit, tag or deploy."""
     net = nets["default"]
-    check_published("heads/main")
+    check_published("refs/heads/main")
     if current != version:
         die(f"CMakeLists.txt says {current}: --add-assets builds {version} binaries from HEAD")
     tag_message = git("log", "-1", "--format=%B", f"refs/tags/{version}^{{commit}}")
