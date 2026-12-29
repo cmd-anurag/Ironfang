@@ -447,10 +447,16 @@ Public License, version 3 (https://www.gnu.org/licenses/gpl-3.0.html).
 ------------------------------------------------------------------------
 8. Code from other engines: in earlier versions only
 
-Some versions up to v77 contained code from the engines below. It has since been
-replaced, and the programs that contained it are no longer offered for download.
-Whoever downloaded one of these programs can get its source code from the author.
+Three published programs, v75 to v77, and some development versions contained
+code from other engines. That code has since been replaced, and the programs
+are no longer offered for download. Whoever downloaded one can get its source
+code from the author.
 
-- Chess-Coding-Adventure by Sebastian Lague (MIT licence)
-- Stockfish (GPL-3.0)
-- SparkFish by Charles Everett (GPL-3.0)
+What the three programs contained:
+
+- Chess-Coding-Adventure by Sebastian Lague (MIT licence), in v75: the structure
+  of the move generator, the move flags and the generator of the position keys
+- Stockfish (GPL-3.0), in v75: some formulas in the search, the piece values,
+  the vote between the threads, and when to stop after finding a mate
+- SparkFish by Charles Everett (GPL-3.0), in v75 to v77: up to a few dozen lines
+  that calculate the network's small layers and their input
