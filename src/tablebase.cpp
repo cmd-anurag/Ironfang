@@ -127,9 +127,10 @@ std::optional<RootResult> probeRoot(const BitBoard& board) {
     const TbRootMove *first = found.moves, *end = first + found.size;
     const TbRootMove& best = *std::max_element(
         first, end, [](const TbRootMove& a, const TbRootMove& b) { return a.tbRank < b.tbRank; });
-    // Fathom's score of a win or loss is beyond one pawn (100). What the 50-move rule turns into a draw stays
-    // within that.
-    RootResult result{{}, best.tbScore > 100 ? 1 : best.tbScore < -100 ? -1 : 0};
+    // Fathom ranks a win from 900 on, and one that the 50-move rule turns into a draw below that. Without the
+    // rule, every positive rank is a win. The same holds for losses, with a minus sign.
+    const int leastWin = use50MoveRule ? 900 : 1;
+    RootResult result{{}, best.tbRank >= leastWin ? 1 : best.tbRank <= -leastWin ? -1 : 0};
     for (const TbRootMove* m = first; m != end; ++m)
         if (m->tbRank == best.tbRank)
             if (const Move move = toMove(board, m->move); move != NO_MOVE) result.moves.push_back(move);
