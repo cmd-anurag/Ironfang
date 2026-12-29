@@ -2,6 +2,8 @@
 #include "search.h"
 #include "searchparams.h"
 #include <algorithm>
+#include <thread>
+#include <vector>
 
 TranspositionTable TT;
 
@@ -46,6 +48,21 @@ size_t clustersIn(size_t mb) {
     while (count <= limit / 2) count *= 2;
     return count;
 }
+
+// Calls work(first, end) for ranges that together contain all clusters. Each thread gets at least 1 GB,
+// because a single one would need many seconds for a table of hundreds of GB, but only a tenth of a second
+// for 1 GB.
+template <class Work>
+void forAllClusters(size_t clusterCount, const Work& work) {
+    constexpr size_t PER_THREAD = size_t{1024} * 1024 * 1024 / sizeof(TTCluster);
+    const size_t processors = std::max(std::thread::hardware_concurrency(), 1u);
+    const size_t threads = std::clamp<size_t>(clusterCount / PER_THREAD, 1, processors);
+    std::vector<std::thread> helpers;
+    for (size_t i = 1; i < threads; ++i)
+        helpers.emplace_back(work, clusterCount * i / threads, clusterCount * (i + 1) / threads);
+    work(size_t{0}, clusterCount / threads);
+    for (std::thread& t : helpers) t.join();
+}
 }  // namespace
 
 TranspositionTable::TranspositionTable() {
@@ -56,7 +73,9 @@ void TranspositionTable::allocate(size_t clusterCount) {
     // The old table goes first: both together may be more than the computer has.
     table_.reset();
     auto* memory = static_cast<TTCluster*>(LargePages::allocate(clusterCount * sizeof(TTCluster)));
-    for (size_t i = 0; i < clusterCount; ++i) new (&memory[i]) TTCluster();
+    forAllClusters(clusterCount, [memory](size_t first, size_t end) {
+        for (size_t i = first; i < end; ++i) new (&memory[i]) TTCluster();
+    });
     table_.reset(memory);
     clusterCount_ = clusterCount;
     clusterMask_ = clusterCount - 1;
@@ -75,11 +94,13 @@ bool TranspositionTable::resize(size_t mb) {
 }
 
 void TranspositionTable::clear() {
-    for (size_t i = 0; i < clusterCount_; ++i)
-        for (TTEntry& e : table_[i].entries) {
-            e.key.store(0, std::memory_order_relaxed);
-            e.data.store(0, std::memory_order_relaxed);
-        }
+    forAllClusters(clusterCount_, [this](size_t first, size_t end) {
+        for (size_t i = first; i < end; ++i)
+            for (TTEntry& e : table_[i].entries) {
+                e.key.store(0, std::memory_order_relaxed);
+                e.data.store(0, std::memory_order_relaxed);
+            }
+    });
     age_ = 0;
 }
 
