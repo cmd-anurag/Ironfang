@@ -35,7 +35,7 @@ Your chess program shows these options:
 | Option | Default | Range | Meaning |
 | :-- | :-- | :-- | :-- |
 | `Threads` | 1 | 1-128 | search threads (Lazy SMP) |
-| `Hash` | 64 | 1-1024 | transposition table size in MiB, rounded down to a power of two |
+| `Hash` | 64 | 1-1048576 | transposition table size in MiB, rounded down to a power of two; it has to fit into the free memory |
 | `MultiPV` | 1 | 1-218 | number of principal variations to report |
 | `Move Overhead` | 10 | 0-5000 | milliseconds kept back per move for GUI or network lag |
 | `EvalFile` | `<embedded>` | | load another `.nnue` network of the same width |

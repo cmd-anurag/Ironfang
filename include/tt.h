@@ -42,7 +42,9 @@ struct alignas(64) TTCluster {
 };
 static_assert(sizeof(TTCluster) == 64, "a cluster is one cache line");
 
-constexpr int TT_MAX_MEGABYTES = 1024;  // the largest table that the option Hash offers
+// The largest table that the option Hash offers: 1 TB, or 1 GB where a program can address only 4 GB, as in
+// the browser.
+constexpr int TT_MAX_MEGABYTES = sizeof(size_t) == 8 ? 1024 * 1024 : 1024;
 
 class TranspositionTable {
 public:

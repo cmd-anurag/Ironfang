@@ -58,6 +58,8 @@ The table makes such an accident harmless. It does not store the key itself but 
 
 ## Speed
 
+Before a new game the whole table is emptied. For one thread this would take many seconds if the table has hundreds of gigabytes, and the chess program might think that the engine hangs. Several threads therefore share the work, each with at least 1 GB.
+
 A table of many megabytes does not fit into the processor's cache, so each access waits for the main memory. Two things reduce that wait. `prefetch` asks for a cluster long before it is needed: the search calls it before it makes a move. And `largepage.h` asks Linux to manage the table in pages of 2 MB instead of 4 KB, which spares the processor many address translations.
 
 `hashfull`, the number shown in the `info` lines, is an estimate. It counts how many entries of a sample were written by the current search.
