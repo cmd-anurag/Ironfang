@@ -40,9 +40,21 @@ Your chess program shows these options:
 | `Move Overhead` | 10 | 0-5000 | milliseconds kept back per move for GUI or network lag |
 | `EvalFile` | `<embedded>` | | load another `.nnue` network of the same width |
 | `UCI_ShowWDL` | false | | add `wdl W D L` to every `info ... score`: win, draw and loss chances in per mille for the side to move, from a model fitted on Ironfang's own games with the default net |
-| `SyzygyPath` | `<empty>` | | Syzygy tablebase directory (`;`-separated on Windows, `:` elsewhere) |
+| `SyzygyPath` | `<empty>` | | folder with [endgame tablebases](#endgame-tablebases) |
 | `SyzygyProbeDepth` | 1 | 1-100 | minimum depth for tablebase probes inside the search |
 | `Syzygy50MoveRule` | true | | treat wins and losses that the 50-move rule turns into draws as draws |
+
+### Endgame tablebases
+
+Ironfang reads Syzygy tablebases for up to seven pieces. Set `SyzygyPath` to the folder that contains the files:
+
+- `.rtbw` files say whether a position is won, drawn or lost. They are required.
+- `.rtbz` files say how to make progress in a won position. They are optional, but recommended.
+
+Subfolders are not searched, but several folders can be given, separated by `;` on Windows and `:` elsewhere. Ironfang
+answers `Syzygy tablebases loaded successfully (up to 5 pieces)`, with the number of pieces that it found.
+
+### Commands
 
 `go` understands `wtime`, `btime`, `winc`, `binc`, `movestogo`, `movetime`, `depth`, `nodes`, `infinite` and
 `searchmoves`. Ironfang does not think on the opponent's time (`Ponder`) and does not play Chess960.
