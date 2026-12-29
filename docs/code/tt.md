@@ -26,7 +26,7 @@ An entry has 16 bytes: 8 for the key of the position and 8 for the data.
 
 The bound needs an explanation. The search often stops looking at a position as soon as it knows that the result is good enough or too bad to matter. In that case it does not know the exact value. It only knows that the value is at least, or at most, a certain number, and that is what the bound says.
 
-Four entries form a cluster of 64 bytes, which is exactly what the processor reads from memory in one step. The lowest bits of the key select the cluster, and all four entries in it are checked. The number of clusters is always a power of two. If you set `Hash` to 100 MB, the table therefore uses 64 MB. If the computer cannot provide the memory, the table keeps its size, and the engine says so.
+Four entries form a cluster of 64 bytes, which is exactly what the processor reads from memory in one step. The lowest bits of the key select the cluster, and all four entries in it are checked. The number of clusters is always a power of two. If you set `Hash` to 100 MB, the table therefore uses 64 MB. If the computer cannot provide the memory, the table keeps its size. In both cases the engine says how large the table is.
 
 ## Mate scores
 

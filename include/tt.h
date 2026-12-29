@@ -42,6 +42,8 @@ struct alignas(64) TTCluster {
 };
 static_assert(sizeof(TTCluster) == 64, "a cluster is one cache line");
 
+constexpr int TT_MAX_MEGABYTES = 1024;  // the largest table that the option Hash offers
+
 class TranspositionTable {
 public:
     TranspositionTable();
@@ -60,6 +62,7 @@ public:
     // Replaces the table by an empty one of at most mb megabytes. If there is not enough memory, the
     // size stays as it was (the entries are lost all the same) and the result is false.
     bool resize(size_t mb);
+    size_t megabytes() const { return clusterCount_ * sizeof(TTCluster) / (1024 * 1024); }
     void prefetch(uint64_t key) const { __builtin_prefetch(&table_[key & clusterMask_], 0, 3); }
     void incrementAge() { age_ = (age_ + 1) & 0x1F; }
     int hashfull() const;  // per mille of sampled entries written by the current search
