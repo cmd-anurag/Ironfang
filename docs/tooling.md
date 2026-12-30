@@ -15,6 +15,7 @@
 | Is my simplification at least not weaker? | `./dev sprt main <branch> --bounds nonreg` |
 | How much stronger is one version than another? | `./dev match <old> <new> --games 1000` |
 | Is my change faster? | `./dev nps <old> <new>` |
+| May my commits go into `main`? | `./dev check` |
 | Where would Ironfang stand on a rating list? | `tools/gauntlet/run.sh` |
 | How do I train a network? | `ironfang-train` |
 | Does the browser engine still work? | `./dev wasm` |
@@ -37,6 +38,15 @@ This is the project's main tool. `./dev -h` lists its commands, and `./dev <comm
 **`sprt` and `match`.** The time control is `--tc stc` by default. `ltc`, `vstc` (4 seconds plus 0.04) and any other value such as `60+1` are possible too. With `--threads N`, each engine gets N threads and N times the memory, and fewer games run at once. `--concurrency N` sets the number of simultaneous games directly. Always add a `--note` that says what is tested, because it goes into the record together with the result.
 
 **`nps`.** The two versions take turns on the same processor core, so that both suffer equally if the computer gets warm. The output ends with the ratio and its spread (`sd`). If the spread is much larger than 0.01, something else was running; repeat the measurement with `--pairs 12`. Differences below about 1% need the finer method described in [findings.md](findings.md), "Speed".
+
+**The check of the rules.** After `./dev setup hooks`, git calls `./dev check` by itself and stops if something is wrong:
+
+- **At a commit**, the message has to be one line and the `Bench:` line. If the commit changes the engine, the engine is built and its bench compared with that line. On `main`, a new bench or a new value in `include/searchparams.h` also needs a passed SPRT with this bench in `docs/tests.tsv`, and a second one at the long time control if the search has changed.
+- **At a push**, the messages are checked again, and for `main` also the bench and the tests of the newest commit. A push that would replace commits, delete `main` or a tag, or move a tag is refused.
+
+`./dev check` without an option does the same for all commits that the `main` on GitHub does not have. The other rules need a person: the check cannot tell where code comes from or whether a test was a fair one.
+
+**`accept`.** If the author lets a change into `main` although its test did not pass, `./dev accept <id> "<reason>"` adds a line with the result `ACCEPTED` to `docs/tests.tsv`. The check treats it like a pass.
 
 **`wasm`.** This builds the browser engine and checks that it finds the same bench as the normal engine with the same network. With `--browser chrome` or `--browser firefox` it also runs the engine in a real browser without a window.
 

@@ -16,10 +16,12 @@ These rules apply to everyone who works here, people and AI agents alike. This f
 - **Nothing private.** Documents, comments, commit messages and records contain no private details, such as addresses or the paths of somebody's computer.
 - **`main` contains only what the engine and its releases need.** Diagnostic code stays on a branch of its own.
 - **Only the author** publishes releases, and submits or announces the engine anywhere else.
+- **An AI agent does not commit, push or merge in this repository without the author's approval.**
 
 ## Working
 
 - Follow [docs/workflow.md](docs/workflow.md). Finish one task before you start the next.
+- An issue is worked on in a branch of its own, never directly on `main`.
 - Our own documents can be wrong. Check a claim against the measurements behind it.
 - Say what you know and what you only suspect. Report your own mistakes and the steps you skipped. Disagree when the evidence does, with the author too. If you see something wrong in code you pass through, say so and propose a fix instead of working around it.
 - The author decides how a change is tested. Recommend one way and give your reasons.
@@ -57,6 +59,8 @@ ctest --test-dir build
 8. From the log of a test, read only the lines that start with `Elo`, `LLR`, `Games` and `Ptnml`.
 9. A new network becomes the default only after it has passed an SPRT against the current one.
 10. Releases are made from a clean `main`, with `./dev release`. Nothing else changes the version number.
+11. Run `./dev setup hooks` once after you have cloned the repository. From then on, git checks these rules by itself at every commit and push, as far as a program can ([docs/tooling.md](docs/tooling.md), "The check of the rules"). If it refuses something, correct the cause.
+12. Only the author can let a change into `main` whose test did not pass. The decision is recorded with `./dev accept`, and an AI agent runs this command only if the author has said so explicitly.
 
 ## Code style
 

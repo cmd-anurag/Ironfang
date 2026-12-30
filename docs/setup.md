@@ -21,6 +21,12 @@ Follow the instructions for your platform in [building.md](building.md).
 
 At the end, the bench of your engine and the one in the newest commit message have to be equal. If they are not, you have a different engine, for example because of a local change or another network. Find the reason before you continue.
 
+Then let git check the rules for commits and tests by itself ([tooling.md](tooling.md#dev), "The check of the rules"):
+
+```bash
+./dev setup hooks
+```
+
 If you work with an AI agent, tell it in your own `AGENTS.md` or `CLAUDE.md`, which git ignores, to read [RULES.md](../RULES.md) first and to follow it.
 
 ## 2. Games and speed

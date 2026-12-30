@@ -1,0 +1,3 @@
+#!/bin/sh
+# Git runs this before a push (./dev setup hooks), with the branches and tags on the standard input.
+exec "$(git rev-parse --show-toplevel)/dev" check --push

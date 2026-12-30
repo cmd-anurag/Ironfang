@@ -4,6 +4,7 @@ machine), docs/workflow.md (what to do when), docs/tooling.md (every tool).
 
   ./dev setup                     what each kind of work needs, and whether it is installed here
   ./dev setup games               fetch and build the match runner (fastchess) and the opening books into .dev/
+  ./dev setup hooks               let git run ./dev check at every commit and push
   ./dev build <ref>               build a commit (or "wt" = working tree) -> prints binary path
   ./dev bench [<ref>]             bench signature of a ref (default wt)
   ./dev sprt <base> <dev> [opts]  SPRT dev vs base with fastchess, append result to docs/tests.tsv
@@ -14,6 +15,8 @@ machine), docs/workflow.md (what to do when), docs/tooling.md (every tool).
   ./dev wasm [--browser B]        WebAssembly build of the working tree (build/wasm, emsdk in .dev/emsdk): bench of
                                   both engines (SIMD128, relaxed SIMD) under node vs native wt, pinned to one CPU;
                                   --browser chrome|firefox runs the worker headless (tools/wasm/browser_test.mjs)
+  ./dev check                     the rules that a program can check, for all commits that GitHub does not have yet
+  ./dev accept <id> <reason>      record that the author lets a change into main although its test <id> did not pass
   ./dev release <vN>              bump version, build+test every target (Linux, Windows, Android), commit, tag, push, GitHub
                                   release on this commit, copy to IRONFANG_DEPLOY_DIR if that is set
   ./dev release <vN> --add-assets attach the targets an existing release lacks, built from HEAD (same version and
@@ -613,6 +616,11 @@ def gh_login():
     return bool(shutil.which("gh")) and subprocess.run(["gh", "auth", "status"], capture_output=True).returncode == 0
 
 
+def hooks_installed():
+    return subprocess.run(["git", "-C", str(ROOT), "config", "core.hooksPath"], text=True,
+                          capture_output=True).stdout.strip() == HOOKS
+
+
 def setup_checks():
     """[(kind of work, [(what, present, how to get it)])], in the order docs/setup.md describes them."""
     tool = lambda name, how: (name, bool(shutil.which(name)), how)
@@ -623,7 +631,8 @@ def setup_checks():
     return [
         ("engine", [tool("git", pkg), tool("cmake", pkg), tool("ninja", pkg),
                     ("C++ compiler", any(map(shutil.which, ("c++", "g++", "clang++"))), "system package: gcc or clang"),
-                    path(ROOT / "nets" / f"{nets['default']}.nnue", "fetched by the first cmake run")]),
+                    path(ROOT / "nets" / f"{nets['default']}.nnue", "fetched by the first cmake run"),
+                    ("git hooks", hooks_installed(), "./dev setup hooks")]),
         ("games", [path(FASTCHESS, "./dev setup games"), *(path(DEV / "books" / b, "./dev setup games") for b in BOOKS),
                    ("clang with PGO", CLANG_PGO, "system packages: clang, llvm (without them ./dev builds with GCC)")]),
         ("release", [("GitHub login", gh_login(), "system package: github-cli, then gh auth login"),
@@ -667,6 +676,12 @@ def cmd_setup(a):
             book.parent.mkdir(parents=True, exist_ok=True)
             book.write_bytes(data)
         (DEV / "runs").mkdir(parents=True, exist_ok=True)
+    if a.what == "hooks":
+        current = subprocess.run(["git", "-C", str(ROOT), "config", "core.hooksPath"], text=True,
+                                 capture_output=True).stdout.strip()
+        if current not in ("", HOOKS):
+            die(f"git already uses the hooks in {current}; remove that setting or call ./dev check from them")
+        git("config", "core.hooksPath", HOOKS)
     for work, checks in setup_checks():
         missing = [(what, how) for what, ok, how in checks if not ok]
         print(f"{work:9} " + ("ready" if not missing else "; ".join(f"missing {w} ({h})" for w, h in missing)))
@@ -706,10 +721,163 @@ def cmd_wasm(a):
               f"{'identical' if int(m.group(1)) == native_nodes else 'DIFFERS'}" if m else f"failed: {r.stderr.strip()[-300:]}"))
 
 
-# ---------------------------------------------------------------------------- release
+# ---------------------------------------------------------------------------- check
 def git(*args):
     return sh(["git", "-C", str(ROOT), *args])
 
+
+# The folder with the git hooks, which call ./dev check.
+HOOKS = "tools/hooks"
+# A commit that changes none of these files has the same bench as the one before it.
+ENGINE_FILES = ("src", "include", "cmake", "CMakeLists.txt", "nets/nets.json")
+# Changes to these files also need a passed test at the long time control.
+SEARCH_FILES = ("src/search/", "include/search/", "include/searchparams.h")
+
+
+def bench_line(ref):
+    """The number in the Bench line of a commit's message, or None."""
+    m = re.search(r"^Bench: (\d+)$", git("log", "-1", "--format=%B", ref), re.M)
+    return int(m[1]) if m else None
+
+
+def message_problem(message):
+    """What RULES.md forbids about this commit message, or None."""
+    if re.search(r"co-authored-by:|^\W*generated (with|by) ", message, re.I | re.M):
+        return "it credits a tool or a co-author; the README does that for the whole project"
+    lines = [line for line in message.splitlines() if line.strip()]
+    if len(lines) != 2 or not re.fullmatch(r"Bench: \d+", lines[1]):
+        return "it has to be one line that says what the change does, and a line 'Bench: <number>'"
+    return None
+
+
+def missing_test(old, new_bench, files, read):
+    """Which passed test main lacks for the step from the commit old to a version with new_bench, or None. files: the
+    files that differ. read: gives the text of a file in the new version ("" if it does not exist)."""
+    numbers = lambda text: re.findall(r"\b\d+\b", re.sub(r"//.*", "", text))
+    params = "include/searchparams.h"
+    new_value = params in files and numbers(read(params)) != numbers(git("show", f"{old}:{params}"))
+    if new_bench == bench_line(old) and not new_value:
+        return None
+    rows = [r for r in csv.DictReader(read("docs/tests.tsv").splitlines(), delimiter="\t")
+            if r["bench_dev"].split("+")[0] == str(new_bench)]
+    if any(r["result"] == "ACCEPTED" for r in rows):
+        return None
+    bounds = [f"[{lo},{hi}]" for lo, hi in BOUNDS.values()]
+    passed = {r["tc"].split(" ")[0] for r in rows if r["result"] == "PASS" and r["bounds"] in bounds}
+    needed = ["stc"] + (["ltc"] if any(f.startswith(SEARCH_FILES) for f in files) else [])
+    missing = [f"{tc} ({TCS[tc][0]})" for tc in needed if TCS[tc][0] not in passed]
+    return (f"docs/tests.tsv has no passed SPRT for bench {new_bench} at {' and '.join(missing)}" if missing else None)
+
+
+def check_commit(message):
+    """The commit that git is about to make."""
+    message = message.split("# ------------------------ >8")[0]
+    message = "\n".join(line for line in message.splitlines() if not line.startswith("#"))
+    problem = message_problem(message)
+    if problem:
+        die(f"commit message: {problem} (RULES.md, Commits and tests)")
+    claimed = int(re.search(r"^Bench: (\d+)$", message, re.M)[1])
+    files = git("diff", "--cached", "--no-renames", "--name-only", "HEAD").splitlines()
+    engine = git("diff", "--cached", "--name-only", "HEAD", "--", *ENGINE_FILES)
+    if engine or claimed != bench_line("HEAD"):
+        # The build reads the files on the disk, so they have to be the ones in the commit.
+        other = git("diff", "--name-only", "--", *ENGINE_FILES).splitlines()
+        other += git("ls-files", "--others", "--exclude-standard", "--", *ENGINE_FILES).splitlines()
+        if other:
+            die(f"the bench cannot be checked, because these changes are not part of the commit: {', '.join(other)}")
+        print("checking the bench", file=sys.stderr, flush=True)
+        out = ROOT / "build"
+        sh(["cmake", "-S", str(ROOT), "-B", str(out), "-G", "Ninja"])
+        r = subprocess.run(["cmake", "--build", str(out), "--target", "ironfang"], text=True, capture_output=True)
+        if r.returncode:
+            die(f"the engine does not build:\n{r.stdout[-3000:]}")
+        real = bench(out / "ironfang")[0]
+        if real != claimed:
+            die(f"the bench is {real}, not {claimed}")
+    branch = subprocess.run(["git", "-C", str(ROOT), "symbolic-ref", "-q", "--short", "HEAD"], text=True,
+                            capture_output=True).stdout.strip()
+    if branch == "main":
+        problem = missing_test("HEAD", claimed, files, lambda f: show(f":{f}"))
+        if problem:
+            die(f"main: {problem} (RULES.md, Commits and tests)")
+
+
+def show(name):
+    """The text of <commit>:<file>, or of :<file> for the next commit; "" if it does not exist."""
+    return subprocess.run(["git", "-C", str(ROOT), "show", name], text=True, capture_output=True).stdout
+
+
+def check_commits(new, exclude):
+    """The messages of the commits that new has and exclude does not."""
+    for sha in git("rev-list", new, "--not", *exclude).splitlines():
+        problem = message_problem(git("log", "-1", "--format=%B", sha))
+        if problem:
+            die(f"message of {sha[:10]}: {problem} (RULES.md, Commits and tests)")
+
+
+def check_main(old, new):
+    """Whether main may go from the commit old to the commit new."""
+    files = git("diff", "--no-renames", "--name-only", old, new).splitlines()
+    claimed = bench_line(new)
+    if git("diff", "--name-only", old, new, "--", *ENGINE_FILES):
+        print("checking the bench", file=sys.stderr, flush=True)
+        real = bench(build(new))[0]
+        if real != claimed:
+            die(f"the bench of {new[:10]} is {real}, not {claimed}")
+    problem = missing_test(old, claimed, files, lambda f: show(f"{new}:{f}"))
+    if problem:
+        die(f"main: {problem} (RULES.md, Commits and tests)")
+
+
+def check_push(lines):
+    """What git is about to push: <local ref> <local commit> <remote ref> <remote commit> in every line, with zeros for a
+    commit that does not exist."""
+    exists = lambda sha: sha.strip("0") != ""
+    for _, new, ref, old in (line.split() for line in lines):
+        fixed = ref == "refs/heads/main" or ref.startswith("refs/tags/")
+        if not exists(new):
+            if fixed:
+                die(f"{ref} is not deleted (RULES.md, Hard rules)")
+            continue
+        if ref.startswith("refs/tags/"):
+            if exists(old) and old != new:
+                die(f"{ref} is not moved (RULES.md, Hard rules)")
+            continue
+        if exists(old) and subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", old, new],
+                                          capture_output=True).returncode:
+            die(f"{ref} has commits that are missing here: fetch them first, and never force a push (RULES.md, Hard rules)")
+        check_commits(new, [old] if exists(old) else ["--remotes"])
+        if ref == "refs/heads/main" and exists(old):
+            check_main(old, new)
+
+
+def cmd_check(a):
+    if a.message:
+        check_commit(Path(a.message).read_text())
+    elif a.push:
+        check_push(sys.stdin.read().splitlines())
+    else:
+        base = git("merge-base", "origin/main", "HEAD")
+        check_commits("HEAD", [base])
+        check_main(base, git("rev-parse", "HEAD"))
+        print(f"ok: {git('rev-list', '--count', f'{base}..HEAD')} commits may go into main")
+
+
+def cmd_accept(a):
+    """Append a copy of a test's line with the result ACCEPTED, which missing_test treats like a pass."""
+    with LEDGER.open(newline="") as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        rows, fields = list(reader), reader.fieldnames
+    row = next((r for r in rows if r["id"] == a.id), None)
+    if not row:
+        die(f"docs/tests.tsv has no test {a.id}")
+    row |= {"date": dt.date.today().isoformat(), "result": "ACCEPTED", "note": f"accepted by the author: {a.reason}"}
+    with LEDGER.open("a", newline="") as f:
+        csv.DictWriter(f, fields, delimiter="\t", lineterminator="\n").writerow(row)
+    print(f"ACCEPTED  bench {row['bench_dev']}  {row['elo']} after {row['games']} games")
+
+
+# ---------------------------------------------------------------------------- release
 
 def release_build(out, net, target, step, windows=False, profile=None):
     """A release build (target: a TARGETS name or "native") plus ctest (Windows: cross-compiled, ctest runs the
@@ -1088,7 +1256,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("setup")
-    t.add_argument("what", nargs="?", default="check", choices=("check", "games"), help="check (default) or games")
+    t.add_argument("what", nargs="?", default="check", choices=("check", "games", "hooks"),
+                   help="check (default), games or hooks")
     b = sub.add_parser("build"); b.add_argument("ref")
     b = sub.add_parser("bench"); b.add_argument("ref", nargs="?", default="wt", help="<ref> or <ref>:<file.nnue>")
     s = sub.add_parser("sprt")
@@ -1115,6 +1284,12 @@ def main():
     w = sub.add_parser("wasm")
     w.add_argument("--browser", action="append", choices=("chrome", "firefox"), help="also run the worker headless")
     w.add_argument("--cpu", type=int, default=2, help="CPU to pin the node and native benches to")
+    c = sub.add_parser("check")
+    c.add_argument("--message", metavar="FILE", help="for the hook commit-msg: check the commit that is being made")
+    c.add_argument("--push", action="store_true", help="for the hook pre-push: check what git lists on the standard input")
+    c = sub.add_parser("accept")
+    c.add_argument("id", help="the test in docs/tests.tsv")
+    c.add_argument("reason", help="why the author accepts the change")
     r = sub.add_parser("release"); r.add_argument("version", help="new engine version, vN")
     r.add_argument("--local", action="store_true", help="stop after commit + tag (no push, release, deploy)")
     r.add_argument("--no-deploy", action="store_true", help="copy nothing to IRONFANG_DEPLOY_DIR")
@@ -1138,6 +1313,10 @@ def main():
         cmd_nps(a)
     elif a.cmd == "wasm":
         cmd_wasm(a)
+    elif a.cmd == "check":
+        cmd_check(a)
+    elif a.cmd == "accept":
+        cmd_accept(a)
     elif a.cmd == "release":
         cmd_release(a)
 

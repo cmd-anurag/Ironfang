@@ -1,0 +1,3 @@
+#!/bin/sh
+# Git runs this before it makes a commit (./dev setup hooks). $1 is the file with the message.
+exec "$(git rev-parse --show-toplevel)/dev" check --message "$1"

@@ -15,8 +15,9 @@
 
 1. Make sure that you start from a clean state: `git status` shows no changes, and the bench is the one in the newest commit message.
 2. Find out what is already known. Look the topic up in [findings.md](findings.md) and in `docs/tests.tsv`, where `./dev` records every match.
-3. Do the work, following the matching section below.
-4. Bring everything to an end as described under [Finishing](#finishing).
+3. If the work belongs to an issue, create a branch for it. Where a section below says "commit to `main`", commit to this branch instead, and merge it when the work is finished.
+4. Do the work, following the matching section below.
+5. Bring everything to an end as described under [Finishing](#finishing).
 
 If you cannot write to this repository, [CONTRIBUTING.md](../CONTRIBUTING.md) says how your change gets into `main`.
 
@@ -40,7 +41,7 @@ If the change touches code that the search uses all the time, measure the speed 
 
 6. **Look at the log after a minute** to see that games are being played, without crashes, illegal moves or losses on time. If the test runs unattended, read [tooling.md](tooling.md#long-runs), "Long runs", first.
 7. **If the short test passes**, run the long one with `--tc ltc`, if the rules ask for it.
-8. **If everything has passed**, merge the branch into `main`. Describe the change in [code/](code/README.md).
+8. **If everything has passed**, commit the new lines of `docs/tests.tsv` on the branch and merge it into `main`. Describe the change in [code/](code/README.md).
 9. **If a test fails or is stopped**, leave the branch as it is. The result still has to be written down, as described under [Finishing](#finishing), so that nobody tries the same thing again.
 
 ## Reading an SPRT
