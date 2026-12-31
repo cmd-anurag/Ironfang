@@ -23,15 +23,31 @@ If you cannot write to this repository, [CONTRIBUTING.md](../CONTRIBUTING.md) sa
 
 ## A change that does not affect play
 
-Make the change, build the engine and run the tests. The bench has to be the same as before. If it is not, your change does affect play, and the next section applies.
+For documents or comments only, nothing needs to be built or tested. For any other change, build the engine, run the tests, and compare the bench with the newest commit (for other platforms, see [building.md](building.md)):
 
-If the change touches code that the search uses all the time, measure the speed as well. Then commit to `main`.
+```bash
+cmake -S . -B build -G Ninja && cmake --build build
+ctest --test-dir build --output-on-failure
+./build/ironfang bench
+git log -1 --format=%B | grep Bench
+```
+
+The two `Bench:` numbers have to match. If they do not, your change does affect play, and the next section applies. (`ctest` runs `perft_test`, `tt_test`, `search_test`, `uci_test` and a short `bench`, but does not check the full bench number.)
+
+Run these as well when the change touches the matching part:
+
+- Move generation, making moves or the keys: `./build/perft_test full 12` (the number is the thread count).
+- The structure of the network or `eval`: the trainer's parity test ([tooling.md](tooling.md#networks-and-training), "Networks and training").
+- The processor-specific network code: check every target ([tooling.md](tooling.md#checking-every-kind-of-processor), "Checking every kind of processor").
+- Code that the search uses all the time: measure the speed with `./dev nps main wt` (see [A faster engine](#a-faster-engine)).
+
+Then commit to `main`.
 
 ## A change to how the engine plays
 
 1. **Create a branch** with a short name.
 2. **Write down what you expect**: why the change should help, and by how much. Changes that promise less than about 5 Elo are hard to prove on their own. Put several well-founded ones together and test them once.
-3. **Build and test.** Commit the change with its new bench.
+3. **Build and test** with the commands from [A change that does not affect play](#a-change-that-does-not-affect-play) (the bench should now differ). Commit the change with its new bench.
 4. **Examine the change before you spend hours on games.** A new rule for leaving out moves, for example, should be compared with the old one at the same number of moves left out, separately for each depth. Otherwise it may only look better because it does more or less of the same.
 5. **Start the short test** and give it a note:
 

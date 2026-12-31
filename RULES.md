@@ -32,16 +32,12 @@ These rules apply to everyone who works here, people and AI agents alike. This f
 
 ## Building and checking
 
-```bash
-cmake -S . -B build -G Ninja && cmake --build build
-ctest --test-dir build
-./build/perft_test full 12    # only after changes to move generation, to making moves or to the keys
-./build/ironfang bench
-```
+[docs/building.md](docs/building.md) explains how to build and test on each platform, and [docs/workflow.md](docs/workflow.md#a-change-that-does-not-affect-play) lists the commands to run after a change.
 
 - There are no compiler warnings with GCC, clang and llvm-mingw. `src/syzygy` and `src/brotli` come from other projects and are not edited.
 - Builds go into `build/` or a folder inside it, and nowhere else.
-- After a change to the structure of the network or to `eval`, the trainer's parity test has to pass ([docs/tooling.md](docs/tooling.md), "Networks and training").
+- After a change to move generation, to making moves or to the keys, the full perft test has to pass.
+- After a change to the structure of the network or to `eval`, the trainer's parity test has to pass ([docs/tooling.md](docs/tooling.md#networks-and-training), "Networks and training").
 
 ## Commits and tests
 
