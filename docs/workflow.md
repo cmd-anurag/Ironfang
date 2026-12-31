@@ -94,6 +94,11 @@ The bench has to stay the same, because the engine should search the same positi
 
 1. Check that `main` contains everything that should be in the release, and nothing else.
 2. Let the new version play against the last release: `./dev match vOLD main --games 1000`. If there is a crash, an illegal move or a loss on time, find the cause first.
+
+   ```bash
+   grep -iE 'illegal move|disconnect|loses on time|timeout|stall|crashed|terminated' .dev/runs/<id>.log
+   grep -E '^\[Termination ' .dev/runs/<id>.pgn | sort | uniq -c
+   ```
 3. Compare the speed with the last release, not only with the last commit: `./dev nps vOLD@x86-64-bmi2 main@x86-64-bmi2 --pairs 12`, and the same for `x86-64-sse41-popcnt`. If the new version is slower and no change explains it, find the cause first.
 4. Run `./dev release vN`. It takes about 25 minutes. [tooling.md](tooling.md) explains what it does and how to continue after an error.
 5. Download one of the published archives and run its bench, as a user would.
