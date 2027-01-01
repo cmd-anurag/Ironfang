@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.19)
 project(Ironfang CXX C ASM)
 
 # Engine release number. `./dev release` bumps it (docs/workflow.md).
-set(IRONFANG_VERSION "v79")
+set(IRONFANG_VERSION "v80")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
