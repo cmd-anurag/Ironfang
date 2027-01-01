@@ -1,2 +1,3 @@
 id	date	base	dev	bench_dev	tc	bounds	games	W-L-D	elo	llr	result	note
 20261231-214309	2026-12-31	v79@dd543c8d1a	main@c32f126c07	1962204	8+0.08	-	1000	229-232-539	-1.04±11.34		MATCH	
+20270101-155451	2027-01-01	v79@dd543c8d1a	main@de445f5720	1962204	8+0.08	-	1000	243-240-517	1.04±11.21		MATCH	
